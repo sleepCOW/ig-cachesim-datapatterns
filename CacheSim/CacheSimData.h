@@ -72,6 +72,7 @@ namespace CacheSim
   static_assert(sizeof(SerializedSymbol) == 32, "bump version if you're changing this");
 
   static constexpr uint32_t kCurrentVersion = 0x2;
+  static constexpr uint32_t kMagic = 0xcace51af;
 
   template <typename T>
   const T* serializedOffset(const void* base, uint32_t offset)

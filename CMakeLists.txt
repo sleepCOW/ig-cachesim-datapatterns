@@ -23,7 +23,7 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-cmake_minimum_required(VERSION 3.4)
+cmake_minimum_required(VERSION 4.0)
 
 project(CacheSim VERSION 1.0 LANGUAGES C CXX)
 
@@ -33,7 +33,7 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 add_subdirectory(udis86)
 add_subdirectory(CacheSim)
-add_subdirectory(UI)
+#add_subdirectory(UI)
 add_subdirectory(UnitTest)
 
 add_subdirectory(Examples)

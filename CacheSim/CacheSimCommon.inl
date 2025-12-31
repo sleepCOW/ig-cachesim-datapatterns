@@ -724,8 +724,8 @@ void CacheSimEndCapture(bool save)
       }
     };
 
-    welem(0xcace51afu);
-    welem(0x00000002u);
+    welem(CacheSim::kMagic);
+    welem(CacheSim::kCurrentVersion);
 
     PatchWord module_offset{ f };
     PatchWord module_count{ f };
