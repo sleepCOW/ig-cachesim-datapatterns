@@ -101,6 +101,7 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
   <nav id="tabs">
     <button data-tab="overview" class="active">Overview</button>
     <button data-tab="functions">Functions</button>
+    <button data-tab="calls">Per call</button>
     <button data-tab="tree">Call tree</button>
     <button data-tab="defs">Definitions</button>
   </nav>
@@ -116,6 +117,14 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
     </div>
     <div class="tablewrap"><table id="ftable"><thead></thead><tbody></tbody></table></div>
     <div id="fdetail"></div>
+  </section>
+  <section id="calls" hidden>
+    <div class="row">
+      <input class="search" id="csearch" placeholder="Filter functions (part of the name)">
+      <span class="muted" id="ccount"></span>
+    </div>
+    <p class="muted" style="margin-top:0">One call = from the first instruction after a CALL to the return. Lines = distinct data cache lines that the call touched, with its callees. Density = used bytes / (lines &times; 64). Does not depend on the cache model.</p>
+    <div class="tablewrap"><table id="ctable"><thead></thead><tbody></tbody></table></div>
   </section>
   <section id="tree" hidden>
     <div class="row">
@@ -204,9 +213,14 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
   function hideTip() { tip.hidden = true; }
 
   // ---- Charts --------------------------------------------------------------------------------------
-  function histogramSvg(bins, title) {
+  function histogramSvg(bins, title, opts) {
+    opts = opts || {};
+    var xlabel = opts.xlabel || "used bytes per fill";
+    var tick = opts.tick || function (t) { return t; };
+    var what = opts.what || "fills";
+    var describe = opts.describe || function (i) { return i + " bytes used"; };
     var total = bins.reduce(function (a, b) { return a + b; }, 0);
-    if (!total) return "<div class=\"empty\">No fills.</div>";
+    if (!total) return "<div class=\"empty\">No " + what + ".</div>";
     var W = 660, H = 170, pad = 28, bw = (W - pad * 2) / 65, max = 0;
     bins.forEach(function (b) { max = Math.max(max, b / total); });
     var s = "<svg viewBox=\"0 0 " + W + " " + H + "\" width=\"100%\" role=\"img\" aria-label=\"" + esc(title) + "\">";
@@ -219,12 +233,12 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
       if (!b) return;
       var share = b / total, h = (H - pad * 2) * share / max, x = pad + i * bw;
       s += "<rect x=\"" + (x + 0.5).toFixed(1) + "\" y=\"" + (H - pad - h).toFixed(1) + "\" width=\"" + Math.max(1, bw - 1).toFixed(1) + "\" height=\"" +
-        Math.max(1, h).toFixed(1) + "\" fill=\"" + utilColor(i / 64) + "\"><title>" + i + " bytes used: " + fmtCount(b) + " fills (" + fmtPct(share) + ")</title></rect>";
+        Math.max(1, h).toFixed(1) + "\" fill=\"" + utilColor(i / 64) + "\"><title>" + describe(i) + ": " + fmtCount(b) + " " + what + " (" + fmtPct(share) + ")</title></rect>";
     });
     [0, 8, 16, 24, 32, 40, 48, 56, 64].forEach(function (t) {
-      s += "<text x=\"" + (pad + t * bw + bw / 2) + "\" y=\"" + (H - pad + 14) + "\" text-anchor=\"middle\">" + t + "</text>";
+      s += "<text x=\"" + (pad + t * bw + bw / 2) + "\" y=\"" + (H - pad + 14) + "\" text-anchor=\"middle\">" + tick(t) + "</text>";
     });
-    s += "<text x=\"" + (W / 2) + "\" y=\"" + (H - 2) + "\" text-anchor=\"middle\">used bytes per fill</text>";
+    s += "<text x=\"" + (W / 2) + "\" y=\"" + (H - 2) + "\" text-anchor=\"middle\">" + esc(xlabel) + "</text>";
     return s + "</svg>";
   }
 
@@ -281,6 +295,15 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
     h += card("Unused prefetches", fmtCount(mem.unused_prefetches), "prefetched, never used");
     h += card("Instructions", fmtCount(cap.instructions), (cap.threads ? cap.threads.length : 0) + " threads");
     h += "</div>";
+    if (R.totals.calls) {
+      var tc = R.totals.calls;
+      h += "<h2>Calls</h2><div class=\"cards\">";
+      h += card("Complete calls", fmtCount(tc.complete), fmtCount(tc.partial) + " partial");
+      h += card("Density of calls", fmtPct(tc.density), "used / touched bytes, all calls");
+      h += card("Call paths", fmtCount(tc.paths), "max depth " + tc.max_depth);
+      h += card("Return mismatches", fmtCount(tc.return_mismatches), "longjmp or unwinding");
+      h += "</div>";
+    }
 
     h += "<div class=\"grid2\"><div><h2>Used bytes per memory fill</h2><div class=\"panel\">" + histogramSvg(mem.used_bytes_histogram || [], "Used bytes per memory fill") +
       "</div></div><div><h2>Top functions by wasted bytes</h2><div class=\"panel\">" + topBars() + "</div></div></div>";
@@ -324,6 +347,8 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
     { key: "mode", title: "Mode" },
     { key: "instructions", title: "Instructions" },
     { key: "misses", title: "L2 misses" },
+    { key: "calls", title: "Calls" },
+    { key: "cdensity", title: "Density/call" },
     { key: "strip", title: "Bytes in line", cls: "l", nosort: true }
   ];
   function fvalue(f, key) {
@@ -337,6 +362,8 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
       case "mode": return L.used_bytes_per_fill ? L.used_bytes_per_fill.mode : -1;
       case "instructions": return f.instructions;
       case "misses": return f.l2_data_misses;
+      case "calls": return f.calls ? f.calls.calls : 0;
+      case "cdensity": return f.calls && f.calls.calls ? f.calls.density : -1;
     }
     return 0;
   }
@@ -364,10 +391,11 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
       html += "<tr data-fn=\"" + i + "\"" + (i === fstate.selected ? " class=\"sel\"" : "") + "><td class=\"l name\" title=\"" + esc(f.name) + "\">" + esc(label(f.name)) +
         "<span class=\"mod\">" + esc(f.module) + "</span></td><td>" + fmtCount(L.fills) + "</td><td>" + utilCell(L.utilization, L.fills) + "</td><td>" +
         fmtBytes(L.wasted_bytes) + "</td><td>" + (d && d.count ? d.p50 : "-") + "</td><td>" + (d && d.count ? d.mode : "-") + "</td><td>" + fmtCount(f.instructions) +
-        "</td><td>" + fmtCount(f.l2_data_misses) + "</td><td class=\"l\">" + byteStrip(f.byte_use) + "</td></tr>";
+        "</td><td>" + fmtCount(f.l2_data_misses) + "</td><td>" + (f.calls ? fmtCount(f.calls.calls) : "-") + "</td><td>" +
+        (f.calls && f.calls.calls ? utilCell(f.calls.density, f.calls.calls) : "<span class=\"muted\">-</span>") + "</td><td class=\"l\">" + byteStrip(f.byte_use) + "</td></tr>";
     });
     if (rows.length > fstate.shown)
-      html += "<tr id=\"more\"><td class=\"l\" colspan=\"9\"><a style=\"color:var(--accent);cursor:pointer\">Show " + Math.min(300, rows.length - fstate.shown) + " more</a></td></tr>";
+      html += "<tr id=\"more\"><td class=\"l\" colspan=\"11\"><a style=\"color:var(--accent);cursor:pointer\">Show " + Math.min(300, rows.length - fstate.shown) + " more</a></td></tr>";
     $("ftable").tBodies[0].innerHTML = html;
   }
   $("ftable").addEventListener("click", function (e) {
@@ -418,6 +446,7 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
       $("fdetail").innerHTML = h;
       return;
     }
+    h += callSection(f);
     h += "<div class=\"grid2\"><div><h3>Used bytes per fill</h3><div class=\"panel\">" + histogramSvg(fstate.level === "memory" ? f.histogram_memory : f.histogram_l1, "Used bytes per fill") +
       "</div></div><div><h3>Bytes used in a fetched line (memory fills)</h3><div class=\"panel\">" + byteMap(f.byte_use || []) +
       "<p class=\"muted\" style=\"margin:8px 0 0\">Each cell is one byte offset of a 64-byte line. Darker = used by more fills. For 64-byte aligned structs this is a field map.</p></div></div></div>";
@@ -453,6 +482,116 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
     while (i < path.length - 1 && entryFrames[path[i]]) i++;
     return path.slice(i);
   }
+
+  // ---- Per call ------------------------------------------------------------------------------------
+  function fmtLines(v) { return v >= 100 ? fmtCount(Math.round(v)) : v.toFixed(1); }
+  function pct64(v) { return fmtPct(v, 0); }
+
+  function callSection(f) {
+    var c = f.calls_detail || f.calls;
+    if (!c) return "";
+    var d = c.density_per_call || {};
+    var h = "<h3>Per call</h3><div class=\"cards\">" +
+      card("Calls", fmtCount(c.calls), c.partial_calls ? fmtCount(c.partial_calls) + " partial (not in the statistics)" : "complete calls") +
+      card("Lines per call", c.calls ? fmtLines(c.lines_per_call) : "-", "max " + fmtCount(c.max_lines_per_call) + ", with callees") +
+      card("Density", c.calls ? "<span style=\"color:" + utilColor(c.density) + "\">" + fmtPct(c.density) + "</span>" : "-", "used / touched bytes, all calls") +
+      card("Density per call", d.count ? pct64(d.p50) + " <span class=\"muted\" style=\"font-size:13px\">median</span>" : "-",
+        d.count ? "p10 " + pct64(d.p10) + ", p90 " + pct64(d.p90) + ", min " + pct64(d.min) + ", max " + pct64(d.max) : "") +
+      card("Own density", c.calls ? fmtPct(c.self_density) : "-", "own instructions, no callees") +
+      card("Unused per call", fmtBytes(Math.round(c.unused_bytes_per_call || 0)), "in touched lines") +
+      "</div>";
+    if (c.density_histogram) {
+      h += "<div class=\"grid2\"><div><h3>Calls by density</h3><div class=\"panel\">" +
+        histogramSvg(c.density_histogram, "Calls by density", { xlabel: "density of one call (with callees)", what: "calls",
+          tick: function (t) { return Math.round(t * 100 / 64) + "%"; }, describe: function (i) { return "density " + Math.round(i * 100 / 64) + " %"; } }) +
+        "</div></div><div><h3>Calls by lines touched</h3><div class=\"panel\">" + linesBars(c.lines_log2_histogram) + "</div></div></div>";
+    }
+    return h;
+  }
+
+  function linesBars(bins) {
+    var total = (bins || []).reduce(function (a, b) { return a + b; }, 0);
+    if (!total) return "<div class=\"empty\">No calls.</div>";
+    var max = Math.max.apply(null, bins), s = "<table><tbody>";
+    bins.forEach(function (b, k) {
+      if (!b) return;
+      var label = k === 0 ? "0" : k === 1 ? "1" : Math.pow(2, k - 1) + " - " + (Math.pow(2, k) - 1);
+      s += "<tr><td class=\"l\" style=\"width:140px\">" + label + " lines</td><td><div style=\"background:var(--code);border-radius:4px;height:10px\"><div style=\"height:100%;width:" +
+        (100 * b / max).toFixed(1) + "%;background:var(--accent);border-radius:4px\"></div></div></td><td style=\"width:120px\">" + fmtCount(b) + " (" + fmtPct(b / total, 0) + ")</td></tr>";
+    });
+    return s + "</tbody></table>";
+  }
+
+  var cstate = { sort: "unused", desc: true, filter: "" };
+  var ccolumns = [
+    { key: "name", title: "Function", cls: "l" },
+    { key: "calls", title: "Calls" },
+    { key: "lines", title: "Lines/call" },
+    { key: "density", title: "Density" },
+    { key: "p10", title: "p10" },
+    { key: "p50", title: "p50" },
+    { key: "p90", title: "p90" },
+    { key: "self", title: "Own density" },
+    { key: "unusedcall", title: "Unused/call" },
+    { key: "unused", title: "Unused total" }
+  ];
+  function cvalue(f, key) {
+    var c = f.calls, d = c.density_per_call || {};
+    switch (key) {
+      case "name": return f.name.toLowerCase();
+      case "calls": return c.calls;
+      case "lines": return c.lines_per_call;
+      case "density": return c.density;
+      case "p10": return d.count ? d.p10 : -1;
+      case "p50": return d.count ? d.p50 : -1;
+      case "p90": return d.count ? d.p90 : -1;
+      case "self": return c.self_density;
+      case "unusedcall": return c.unused_bytes_per_call;
+      case "unused": return c.unused_bytes;
+    }
+    return 0;
+  }
+  function renderCallTable() {
+    $("ctable").tHead.innerHTML = "<tr>" + ccolumns.map(function (c) {
+      var arrow = cstate.sort === c.key ? (cstate.desc ? " \u25be" : " \u25b4") : "";
+      return "<th class=\"" + (c.cls || "") + "\" data-key=\"" + c.key + "\">" + c.title + arrow + "</th>";
+    }).join("") + "</tr>";
+    var rows = [];
+    R.functions.forEach(function (f, i) {
+      if (!f.calls || !f.calls.calls) return;
+      if (cstate.filter && f.name.toLowerCase().indexOf(cstate.filter) < 0) return;
+      rows.push(i);
+    });
+    rows.sort(function (a, b) {
+      var va = cvalue(R.functions[a], cstate.sort), vb = cvalue(R.functions[b], cstate.sort);
+      if (va < vb) return cstate.desc ? 1 : -1;
+      if (va > vb) return cstate.desc ? -1 : 1;
+      return 0;
+    });
+    $("ccount").textContent = rows.length + " functions with complete calls";
+    var html = "";
+    rows.slice(0, 500).forEach(function (i) {
+      var f = R.functions[i], c = f.calls, d = c.density_per_call || {};
+      html += "<tr data-fn=\"" + i + "\"><td class=\"l name\" title=\"" + esc(f.name) + "\">" + esc(label(f.name)) + "<span class=\"mod\">" + esc(f.module) + "</span></td><td>" +
+        fmtCount(c.calls) + "</td><td>" + fmtLines(c.lines_per_call) + "</td><td>" + utilCell(c.density, c.calls) + "</td><td>" + (d.count ? pct64(d.p10) : "-") + "</td><td>" +
+        (d.count ? pct64(d.p50) : "-") + "</td><td>" + (d.count ? pct64(d.p90) : "-") + "</td><td>" + fmtPct(c.self_density) + "</td><td>" + fmtBytes(Math.round(c.unused_bytes_per_call)) +
+        "</td><td>" + fmtBytes(c.unused_bytes) + "</td></tr>";
+    });
+    if (!rows.length) html = "<tr><td class=\"l\" colspan=\"10\"><div class=\"empty\">No per-call data. Captures from this version of CacheSim have it.</div></td></tr>";
+    $("ctable").tBodies[0].innerHTML = html;
+  }
+  $("ctable").addEventListener("click", function (e) {
+    var th = e.target.closest("th");
+    if (th && th.getAttribute("data-key")) {
+      var key = th.getAttribute("data-key");
+      if (cstate.sort === key) cstate.desc = !cstate.desc; else { cstate.sort = key; cstate.desc = key !== "name" && ["density", "p10", "p50", "p90", "self"].indexOf(key) < 0; }
+      renderCallTable();
+      return;
+    }
+    var tr = e.target.closest("tr[data-fn]");
+    if (tr) selectFunction(+tr.getAttribute("data-fn"), true);
+  });
+  $("csearch").addEventListener("input", function () { cstate.filter = this.value.toLowerCase(); renderCallTable(); });
 
   // ---- Call tree (flame graph) -------------------------------------------------------------------
   var tstate = { metric: "fetched", level: "memory", root: R.tree, stack: [] };
@@ -546,7 +685,10 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
       "<tr><td>Utilization</td><td>" + (L.fills ? fmtPct(util) : "-") + "</td></tr>" +
       "<tr><td>Wasted</td><td>" + fmtBytes(fetched - L.used) + "</td></tr>" +
       "<tr><td>Self fetched</td><td>" + fmtBytes(selfFetched) + (L.selfFills ? " at " + fmtPct(L.selfUsed / selfFetched) : "") + "</td></tr>" +
-      "<tr><td>Instructions</td><td>" + fmtCount(r.n.instructions) + " (self " + fmtCount(r.n.self_instructions) + ")</td></tr></table>", e.clientX, e.clientY);
+      "<tr><td>Instructions</td><td>" + fmtCount(r.n.instructions) + " (self " + fmtCount(r.n.self_instructions) + ")</td></tr>" +
+      (r.n.calls ? "<tr><td>Calls on this path</td><td>" + fmtCount(r.n.calls[0]) + (r.n.calls[1] ? " + " + fmtCount(r.n.calls[1]) + " partial" : "") + "</td></tr>" +
+        (r.n.calls[0] ? "<tr><td>Lines per call</td><td>" + fmtLines(r.n.calls[2] / r.n.calls[0]) + " at " + fmtPct(r.n.calls[2] ? r.n.calls[3] / (r.n.calls[2] * 64) : 0) + " density</td></tr>" : "") : "") +
+      "</table>", e.clientX, e.clientY);
   });
   canvas.addEventListener("mouseleave", hideTip);
   canvas.addEventListener("click", function (e) {
@@ -611,7 +753,7 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
   // ---- Tabs and theme ------------------------------------------------------------------------------
   function showTab(name) {
     Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function (b) { b.classList.toggle("active", b.getAttribute("data-tab") === name); });
-    ["overview", "functions", "tree", "defs"].forEach(function (id) { $(id).hidden = id !== name; });
+    ["overview", "functions", "calls", "tree", "defs"].forEach(function (id) { $(id).hidden = id !== name; });
     if (name === "tree") drawTree();
     try { localStorage.setItem("cachesim-tab", name); } catch (e) { }
   }
@@ -626,11 +768,12 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
 
   renderOverview();
   renderFunctionTable();
+  renderCallTable();
   renderDefs();
   if (R.functions.length) renderDetail(0), fstate.selected = 0, renderFunctionTable();
   var startTab = "overview";
   try { startTab = localStorage.getItem("cachesim-tab") || "overview"; } catch (e) { }
-  showTab(["overview", "functions", "tree", "defs"].indexOf(startTab) >= 0 ? startTab : "overview");
+  showTab(["overview", "functions", "calls", "tree", "defs"].indexOf(startTab) >= 0 ? startTab : "overview");
 })();
 </script>
 </body>

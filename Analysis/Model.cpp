@@ -62,6 +62,30 @@ namespace CacheSimAnalysis
       m_Fill[l].Add(o.m_Fill[l]);
   }
 
+  void CallCounters::Add(const SerializedCallFunction& f)
+  {
+    m_Calls += f.m_Calls;
+    m_PartialCalls += f.m_PartialCalls;
+    m_Instructions += f.m_Instructions;
+    m_SelfLines += f.m_SelfLines;
+    m_SelfUsedBytes += f.m_SelfUsedBytes;
+    m_SelfReadBytes += f.m_SelfReadBytes;
+    m_SelfWrittenBytes += f.m_SelfWrittenBytes;
+    m_InclLines += f.m_InclLines;
+    m_InclUsedBytes += f.m_InclUsedBytes;
+    m_InclWrittenBytes += f.m_InclWrittenBytes;
+    for (int b = 0; b < 65; ++b)
+    {
+      m_SelfUtil[b] += f.m_SelfUtil[b];
+      m_InclUtil[b] += f.m_InclUtil[b];
+      m_SelfLineBytes[b] += f.m_SelfLineBytes[b];
+    }
+    for (int b = 0; b < 32; ++b)
+      m_InclLinesLog2[b] += f.m_InclLinesLog2[b];
+    m_MaxInclLines = std::max(m_MaxInclLines, f.m_MaxInclLines);
+    m_MaxSelfLines = std::max(m_MaxSelfLines, f.m_MaxSelfLines);
+  }
+
   void UsedBytesHistogram::Add(const UsedBytesHistogram& o)
   {
     for (int i = 0; i < 65; ++i)
@@ -172,6 +196,21 @@ namespace CacheSimAnalysis
     return index;
   }
 
+  uint32_t Model::ChainNode(const CaptureFile& file, uint32_t stack_index, const std::vector<ModuleInfo>& modules)
+  {
+    auto chain = m_ChainNodes.find(stack_index);
+    if (chain != m_ChainNodes.end())
+      return chain->second;
+
+    // The stack holds return addresses, innermost first.
+    const std::vector<uint64_t> frames = file.GetStack(stack_index);
+    uint32_t parent = 0;
+    for (size_t k = frames.size(); k-- > 0;)
+      parent = TreeChild(parent, FunctionFor(FindSymbol(frames[k]), frames[k], modules));
+    m_ChainNodes.emplace(stack_index, parent);
+    return parent;
+  }
+
   bool Model::Build(const CaptureFile& file, const std::vector<SymbolInfo>& symbols, std::string* error)
   {
     (void)error;
@@ -218,9 +257,8 @@ namespace CacheSimAnalysis
 
     m_Tree.clear();
     m_Tree.emplace_back();   // Root.
+    m_ChainNodes.clear();
 
-    // The tree node of each caller chain, by stack offset.
-    std::unordered_map<uint32_t, uint32_t> chain_node;
     std::unordered_map<uint64_t, uint32_t> rips_per_function;
 
     for (uint32_t i = 0; i < node_count; ++i)
@@ -242,31 +280,48 @@ namespace CacheSimAnalysis
       }
       rips_per_function.emplace(node.m_Rip, function);
 
-      // Caller chain: the stack holds return addresses, innermost first.
-      uint32_t parent;
-      auto chain = chain_node.find(node.m_StackIndex);
-      if (chain != chain_node.end())
-      {
-        parent = chain->second;
-      }
-      else
-      {
-        const std::vector<uint64_t> frames = file.GetStack(node.m_StackIndex);
-        parent = 0;
-        for (size_t k = frames.size(); k-- > 0;)
-        {
-          const SymbolInfo* frame_symbol = FindSymbol(frames[k]);
-          parent = TreeChild(parent, FunctionFor(frame_symbol, frames[k], modules));
-        }
-        chain_node.emplace(node.m_StackIndex, parent);
-      }
-
+      const uint32_t parent = ChainNode(file, node.m_StackIndex, modules);
       const uint32_t leaf = TreeChild(parent, function);
       m_Tree[leaf].m_Self.AddNode(node, node_fill[i]);
     }
 
     for (const auto& entry : rips_per_function)
       ++m_Functions[entry.second].m_Rips;
+
+    // Per-call data. The entry address of a function resolves to the function.
+    if (const SerializedCallInfo* info = file.GetSection<SerializedCallInfo>(kSectionCallInfo, &count))
+    {
+      if (count)
+      {
+        m_Summary.m_HasCallData = true;
+        m_Summary.m_CallInfo = *info;
+      }
+    }
+    if (const SerializedCallFunction* calls = file.GetSection<SerializedCallFunction>(kSectionCallFunctions, &count))
+    {
+      for (uint64_t i = 0; i < count; ++i)
+      {
+        const uint32_t function = FunctionFor(FindSymbol(calls[i].m_Rip), calls[i].m_Rip, modules);
+        m_Functions[function].m_CallData.Add(calls[i]);
+        m_CallTotals.Add(calls[i]);
+      }
+    }
+    if (const SerializedCallPath* paths = file.GetSection<SerializedCallPath>(kSectionCallPaths, &count))
+    {
+      for (uint64_t i = 0; i < count; ++i)
+      {
+        const SerializedCallPath& p = paths[i];
+        const uint32_t function = FunctionFor(FindSymbol(p.m_Rip), p.m_Rip, modules);
+        const uint32_t node = TreeChild(ChainNode(file, p.m_StackIndex, modules), function);
+        TreeNode& n = m_Tree[node];
+        n.m_Calls += p.m_Calls;
+        n.m_PartialCalls += p.m_PartialCalls;
+        n.m_CallInclLines += p.m_InclLines;
+        n.m_CallInclUsedBytes += p.m_InclUsedBytes;
+        n.m_CallSelfLines += p.m_SelfLines;
+        n.m_CallSelfUsedBytes += p.m_SelfUsedBytes;
+      }
+    }
 
     // Inclusive counters: children come after their parents in m_Tree.
     for (TreeNode& n : m_Tree)

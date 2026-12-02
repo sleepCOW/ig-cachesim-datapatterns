@@ -28,6 +28,18 @@ namespace CacheSimAnalysis
   bool ParseSortKey(const std::string& text, SortKey* key);
   const char* SortKeyName(SortKey key);
 
+  /// Sort keys of the per-call view.
+  enum class CallSortKey
+  {
+    kUnused,          ///< Bytes in touched lines that the calls did not use (default).
+    kCalls,
+    kDensity,         ///< Lowest inclusive density first.
+    kLines,           ///< Most lines per call first.
+  };
+
+  bool ParseCallSortKey(const std::string& text, CallSortKey* key);
+  const char* CallSortKeyName(CallSortKey key);
+
   struct ReportOptions
   {
     OutputFormat m_Format = OutputFormat::kText;
@@ -37,6 +49,8 @@ namespace CacheSimAnalysis
     uint32_t     m_TreeDepth = 14;
     double       m_MinShare = 0.005;     ///< Tree: hide nodes below this share of the total.
     uint64_t     m_MinFills = 16;        ///< Utilization sort: ignore functions with fewer fills.
+    CallSortKey  m_CallSort = CallSortKey::kUnused;
+    uint64_t     m_MinCalls = 1;         ///< Per-call view: ignore functions with fewer complete calls.
     bool         m_ShowSource = true;    ///< Print source text when the file exists.
   };
 
@@ -45,6 +59,10 @@ namespace CacheSimAnalysis
   std::string ReportFunction(const Model& model, uint32_t function, const ReportOptions& options);
   std::string ReportTree(const Model& model, const ReportOptions& options);
   std::string ReportLines(const Model& model, uint32_t function, const ReportOptions& options);
+  std::string ReportCalls(const Model& model, const ReportOptions& options);
+
+  /// Functions with complete calls, sorted by options.m_CallSort.
+  std::vector<uint32_t> RankFunctionsByCalls(const Model& model, const ReportOptions& options);
 
   /// Functions sorted by the options (all functions with any activity).
   std::vector<uint32_t> RankFunctions(const Model& model, const ReportOptions& options);

@@ -33,6 +33,7 @@ namespace
     "                       <name> is the exact name or a unique part of it.\n"
     "  lines <name>         Annotated source of one function.\n"
     "  tree                 Call tree with inclusive fill statistics.\n"
+    "  calls                Per-call data density: lines that each call touched and the used share.\n"
     "  export               Write full reports: --html <file>, --json <file>, --md <file>.\n"
     "  resolve              Resolve symbols and store them in the capture.\n"
     "\n"
@@ -44,6 +45,8 @@ namespace
     "  --depth <n>             Call tree depth (default 14).\n"
     "  --min-share <percent>   Call tree: hide nodes below this share of fetched bytes (default 0.5).\n"
     "  --min-fills <n>         Utilization sort: ignore functions with fewer fills (default 16).\n"
+    "  --call-sort <key>       calls view: unused (default), calls, density, lines.\n"
+    "  --min-calls <n>         calls view: ignore functions with fewer complete calls (default 1).\n"
     "  --out <file>            Write the output to a file, not to stdout.\n"
     "  --no-source             Do not read source files.\n"
     "  --symbols <dir>         Extra directory with PDB files (repeatable).\n"
@@ -108,6 +111,12 @@ namespace
       else if (arg == "--depth")       { if (!value(&v)) return false; a->m_Report.m_TreeDepth = uint32_t(atoi(v.c_str())); }
       else if (arg == "--min-share")   { if (!value(&v)) return false; a->m_Report.m_MinShare = atof(v.c_str()) / 100.0; }
       else if (arg == "--min-fills")   { if (!value(&v)) return false; a->m_Report.m_MinFills = uint64_t(atoll(v.c_str())); }
+      else if (arg == "--min-calls")   { if (!value(&v)) return false; a->m_Report.m_MinCalls = uint64_t(atoll(v.c_str())); }
+      else if (arg == "--call-sort")
+      {
+        if (!value(&v)) return false;
+        if (!ParseCallSortKey(v, &a->m_Report.m_CallSort)) { *error = "unknown call sort key " + v; return false; }
+      }
       else if (arg == "--out")         { if (!value(&a->m_Out)) return false; }
       else if (arg == "--html")        { if (!value(&a->m_Html)) return false; }
       else if (arg == "--json")        { if (!value(&a->m_Json)) return false; }
@@ -157,6 +166,16 @@ namespace
     {
       for (uint64_t i = 0; i < count; ++i)
         instructions.insert(h[i].m_Rip);
+    }
+    if (const CacheSim::SerializedCallFunction* calls = file.GetSection<CacheSim::SerializedCallFunction>(CacheSim::kSectionCallFunctions, &count))
+    {
+      for (uint64_t i = 0; i < count; ++i)
+        instructions.insert(calls[i].m_Rip);
+    }
+    if (const CacheSim::SerializedCallPath* paths = file.GetSection<CacheSim::SerializedCallPath>(CacheSim::kSectionCallPaths, &count))
+    {
+      for (uint64_t i = 0; i < count; ++i)
+        instructions.insert(paths[i].m_Rip);
     }
 
     std::vector<AddressToResolve> addresses;
@@ -290,6 +309,10 @@ int main(int argc, char** argv)
   {
     output = ReportTree(model, a.m_Report);
   }
+  else if (a.m_Command == "calls")
+  {
+    output = ReportCalls(model, a.m_Report);
+  }
   else if (a.m_Command == "export")
   {
     if (a.m_Html.empty() && a.m_Json.empty() && a.m_Markdown.empty())
@@ -318,6 +341,7 @@ int main(int argc, char** argv)
       const std::vector<uint32_t> ranked = RankFunctions(model, md);
       for (size_t i = 0; i < ranked.size() && i < 10; ++i)
         text += ReportFunction(model, ranked[i], md) + "\n";
+      text += ReportCalls(model, md) + "\n";
       text += ReportTree(model, md);
       rc |= WriteText(a.m_Markdown, text) ? 0 : 1;
       fprintf(stderr, "Wrote %s\n", a.m_Markdown.c_str());

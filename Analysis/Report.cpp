@@ -95,6 +95,16 @@ namespace CacheSimAnalysis
       return text;
     }
 
+    std::string FractionDistributionText(const Distribution& d)
+    {
+      if (!d.m_Count)
+        return "no calls with data";
+      char text[200];
+      snprintf(text, sizeof text, "min %.0f %%  p10 %.0f %%  p50 %.0f %%  p90 %.0f %%  max %.0f %%  mode %.0f %%",
+        d.m_Min * 100.0 / 64, d.m_P10 * 100.0 / 64, d.m_P50 * 100.0 / 64, d.m_P90 * 100.0 / 64, d.m_Max * 100.0 / 64, d.m_Mode * 100.0 / 64);
+      return text;
+    }
+
     std::string ShortDistribution(const Distribution& d)
     {
       if (!d.m_Count)
@@ -284,6 +294,74 @@ namespace CacheSimAnalysis
       j.KeyString("attribution", "A fill counts for the instruction (and its call path) that caused the fill, also when other code uses the line later.");
       j.KeyString("self", "Counters of the instructions of the function itself. 'inclusive' adds the callees.");
       j.KeyString("l2_data_misses", "Legacy counter: data accesses that missed all simulated cache levels.");
+      j.KeyString("calls", "Per-call data density. A call starts at the first instruction after a CALL and ends at its return. 'lines' are the distinct cache lines that the call touched (with callees), 'density' = used bytes / (lines * 64). Independent of the cache model. Stack lines are not counted.");
+      j.KeyString("self_density", "Density of the lines that the instructions of the function itself touched, without callees.");
+      j.KeyString("partial_calls", "Calls that started before the capture or ended after it. They are not in the per-call statistics.");
+      j.KeyString("unused_bytes", "Bytes in the lines that the calls touched but did not use, summed over the calls.");
+      j.EndObject();
+    }
+
+    void WriteFraction(JsonWriter& j, const char* key, const Distribution& d, uint32_t which)
+    {
+      (void)which;
+      j.Key(key);
+      j.BeginObject();
+      j.KeyUInt("count", d.m_Count);
+      j.KeyNumber("mean", d.m_Mean / 64.0);
+      j.KeyNumber("min", d.m_Min / 64.0);
+      j.KeyNumber("p10", d.m_P10 / 64.0);
+      j.KeyNumber("p25", d.m_P25 / 64.0);
+      j.KeyNumber("p50", d.m_P50 / 64.0);
+      j.KeyNumber("p75", d.m_P75 / 64.0);
+      j.KeyNumber("p90", d.m_P90 / 64.0);
+      j.KeyNumber("max", d.m_Max / 64.0);
+      j.KeyNumber("mode", d.m_Mode / 64.0);
+      j.EndObject();
+    }
+
+    void WriteCallData(JsonWriter& j, const CallCounters& c, bool detailed)
+    {
+      j.BeginObject();
+      j.KeyUInt("calls", c.m_Calls);
+      j.KeyUInt("partial_calls", c.m_PartialCalls);
+      j.KeyNumber("instructions_per_call", c.m_Calls ? double(c.m_Instructions) / double(c.m_Calls) : 0.0, 1);
+      j.KeyNumber("lines_per_call", c.MeanInclLines(), 1);
+      j.KeyUInt("max_lines_per_call", c.m_MaxInclLines);
+      j.KeyNumber("density", c.InclDensity());
+      j.KeyNumber("self_density", c.SelfDensity());
+      j.KeyUInt("unused_bytes", c.InclUnusedBytes());
+      j.KeyNumber("unused_bytes_per_call", c.m_Calls ? double(c.InclUnusedBytes()) / double(c.m_Calls) : 0.0, 1);
+      WriteFraction(j, "density_per_call", Summarize(c.m_InclUtil, 65), 0);
+      if (detailed)
+      {
+        WriteFraction(j, "self_density_per_call", Summarize(c.m_SelfUtil, 65), 0);
+        j.KeyUInt("self_lines", c.m_SelfLines);
+        j.KeyUInt("self_used_bytes", c.m_SelfUsedBytes);
+        j.KeyUInt("self_read_bytes", c.m_SelfReadBytes);
+        j.KeyUInt("self_written_bytes", c.m_SelfWrittenBytes);
+        j.KeyUInt("lines", c.m_InclLines);
+        j.KeyUInt("used_bytes", c.m_InclUsedBytes);
+        j.Key("density_histogram");
+        j.BeginArray();
+        for (uint64_t b : c.m_InclUtil)
+          j.UInt(b);
+        j.EndArray();
+        j.Key("self_density_histogram");
+        j.BeginArray();
+        for (uint64_t b : c.m_SelfUtil)
+          j.UInt(b);
+        j.EndArray();
+        j.Key("lines_log2_histogram");
+        j.BeginArray();
+        for (uint64_t b : c.m_InclLinesLog2)
+          j.UInt(b);
+        j.EndArray();
+        j.Key("self_line_used_bytes");
+        j.BeginArray();
+        for (uint64_t b : c.m_SelfLineBytes)
+          j.UInt(b);
+        j.EndArray();
+      }
       j.EndObject();
     }
 
@@ -300,6 +378,11 @@ namespace CacheSimAnalysis
       WriteFill(j, f.m_Self.m_Fill[kLevelMemory], &f.m_UsedBytes[kLevelMemory], false);
       j.Key("l1");
       WriteFill(j, f.m_Self.m_Fill[kLevelL1], &f.m_UsedBytes[kLevelL1], false);
+      if (f.m_CallData.m_Calls || f.m_CallData.m_PartialCalls)
+      {
+        j.Key("calls");
+        WriteCallData(j, f.m_CallData, false);
+      }
     }
 
     void WriteByteUse(JsonWriter& j, const Function& f)
@@ -354,6 +437,11 @@ namespace CacheSimAnalysis
       j.BeginObject();
       WriteFunctionBrief(j, m, f);
       j.KeyUInt("distinct_instructions", f.m_Rips);
+      if (f.m_CallData.m_Calls || f.m_CallData.m_PartialCalls)
+      {
+        j.Key("calls_detail");
+        WriteCallData(j, f.m_CallData, true);
+      }
       j.Key("histogram_memory");
       j.BeginArray();
       for (uint64_t b : f.m_UsedBytes[kLevelMemory].m_Bins)
@@ -431,6 +519,17 @@ namespace CacheSimAnalysis
         j.UInt(incl.m_UsedBytes);
         j.UInt(self.m_Fills);
         j.UInt(self.m_UsedBytes);
+        j.EndArray();
+      }
+
+      if (n.m_Calls || n.m_PartialCalls)
+      {
+        j.Key("calls");
+        j.BeginArray();   // [calls, partial calls, inclusive lines, inclusive used bytes]
+        j.UInt(n.m_Calls);
+        j.UInt(n.m_PartialCalls);
+        j.UInt(n.m_CallInclLines);
+        j.UInt(n.m_CallInclUsedBytes);
         j.EndArray();
       }
 
@@ -700,6 +799,16 @@ namespace CacheSimAnalysis
       out.Blank();
     }
 
+    if (m.Summary().m_HasCallData)
+    {
+      const SerializedCallInfo& ci = m.Summary().m_CallInfo;
+      out.Heading("Calls (data lines that each call touched)");
+      out.Line("Complete calls " + FormatCount(ci.m_Calls) + "   Partial " + FormatCount(ci.m_PartialCalls) + "   Call paths " + FormatCount(ci.m_Paths) +
+               "   Max depth " + std::to_string(ci.m_MaxDepth) + "   Return mismatches " + FormatCount(ci.m_Mismatches));
+      out.Line("Per-call view: CacheSimReport <capture> calls");
+      out.Blank();
+    }
+
     out.Heading("Top functions by " + std::string(SortKeyName(o.m_Sort)) + " (" + LevelTitle(o.m_Level) + ")");
     out.TableOut(FunctionTable(m, RankFunctions(m, o), o, std::min<size_t>(o.m_Limit, 15)));
     out.Blank();
@@ -781,6 +890,22 @@ namespace CacheSimAnalysis
       out.Line("Used bytes per fill: " + DistributionText(f.m_UsedBytes[level].Summary()));
       if (fill.m_UnusedPrefetches || fill.m_StackFills)
         out.Line("Unused prefetches " + FormatCount(fill.m_UnusedPrefetches) + "   Stack fills " + FormatCount(fill.m_StackFills));
+      out.Blank();
+    }
+
+    const CallCounters& calls = f.m_CallData;
+    if (calls.m_Calls || calls.m_PartialCalls)
+    {
+      out.Heading("Per call (data lines that one call touched, with callees unless marked own)", 2);
+      out.Line("Calls " + FormatCount(calls.m_Calls) + "   Partial " + FormatCount(calls.m_PartialCalls) + "   Instructions per call " +
+               (calls.m_Calls ? FormatCount(calls.m_Instructions / calls.m_Calls) : std::string("-")));
+      if (calls.m_Calls)
+      {
+        out.Line("Lines per call: mean " + FormatDouble(calls.MeanInclLines(), calls.MeanInclLines() >= 100 ? 0 : 1) + "   max " + std::to_string(calls.m_MaxInclLines) +
+                 "   Unused bytes per call " + FormatBytes(calls.InclUnusedBytes() / calls.m_Calls));
+        out.Line("Density per call: " + FractionDistributionText(Summarize(calls.m_InclUtil, 65)) + "   all calls " + FormatPercent(calls.InclDensity()));
+        out.Line("Own density per call: " + FractionDistributionText(Summarize(calls.m_SelfUtil, 65)) + "   all calls " + FormatPercent(calls.SelfDensity()));
+      }
       out.Blank();
     }
 
@@ -1006,6 +1131,123 @@ namespace CacheSimAnalysis
     return out.m_Text;
   }
 
+  bool ParseCallSortKey(const std::string& text, CallSortKey* key)
+  {
+    if (text == "unused") { *key = CallSortKey::kUnused; return true; }
+    if (text == "calls") { *key = CallSortKey::kCalls; return true; }
+    if (text == "density") { *key = CallSortKey::kDensity; return true; }
+    if (text == "lines") { *key = CallSortKey::kLines; return true; }
+    return false;
+  }
+
+  const char* CallSortKeyName(CallSortKey key)
+  {
+    switch (key)
+    {
+    case CallSortKey::kUnused:  return "unused";
+    case CallSortKey::kCalls:   return "calls";
+    case CallSortKey::kDensity: return "density";
+    case CallSortKey::kLines:   return "lines";
+    }
+    return "unused";
+  }
+
+  std::vector<uint32_t> RankFunctionsByCalls(const Model& m, const ReportOptions& o)
+  {
+    std::vector<uint32_t> ranked;
+    for (const Function& f : m.Functions())
+    {
+      if (f.m_CallData.m_Calls >= std::max<uint64_t>(o.m_MinCalls, 1))
+        ranked.push_back(f.m_Index);
+    }
+    auto value = [&](uint32_t i) -> double
+    {
+      const CallCounters& c = m.Functions()[i].m_CallData;
+      switch (o.m_CallSort)
+      {
+      case CallSortKey::kUnused:  return double(c.InclUnusedBytes());
+      case CallSortKey::kCalls:   return double(c.m_Calls);
+      case CallSortKey::kDensity: return c.m_InclLines ? -c.InclDensity() : -2.0;
+      case CallSortKey::kLines:   return c.MeanInclLines();
+      }
+      return 0;
+    };
+    std::stable_sort(ranked.begin(), ranked.end(), [&](uint32_t a, uint32_t b) { return value(a) > value(b); });
+    return ranked;
+  }
+
+  std::string ReportCalls(const Model& m, const ReportOptions& o)
+  {
+    const std::vector<uint32_t> ranked = RankFunctionsByCalls(m, o);
+    if (o.m_Format == OutputFormat::kJson)
+    {
+      JsonWriter j;
+      j.BeginObject();
+      j.KeyString("schema", "cachesim-report/1");
+      j.KeyString("view", "calls");
+      j.KeyString("capture", m.Summary().m_Path);
+      j.KeyString("sort", CallSortKeyName(o.m_CallSort));
+      j.KeyBool("has_call_data", m.Summary().m_HasCallData);
+      j.KeyUInt("total_functions", ranked.size());
+      j.Key("functions");
+      j.BeginArray();
+      for (size_t i = 0; i < ranked.size() && i < o.m_Limit; ++i)
+      {
+        const Function& f = m.Functions()[ranked[i]];
+        j.BeginObject();
+        j.KeyUInt("rank", i + 1);
+        j.KeyString("name", f.m_Name);
+        j.KeyString("module", f.m_Module);
+        j.KeyString("file", f.m_File);
+        j.KeyUInt("line", f.m_FirstLine);
+        j.Key("calls");
+        WriteCallData(j, f.m_CallData, false);
+        j.EndObject();
+      }
+      j.EndArray();
+      j.EndObject();
+      return j.Text() + "\n";
+    }
+
+    Out out{ o, std::string() };
+    if (!m.Summary().m_HasCallData)
+    {
+      out.Line("This capture has no per-call data. Captures from this version of CacheSim have it.");
+      return out.m_Text;
+    }
+    out.Heading("Functions by " + std::string(CallSortKeyName(o.m_CallSort)) + " (per call, " + std::to_string(std::min<size_t>(o.m_Limit, ranked.size())) +
+                " of " + std::to_string(ranked.size()) + ")");
+    Table t;
+    t.AddColumn("#", Table::kRight);
+    t.AddColumn("Function", Table::kLeft, 56);
+    t.AddColumn("Calls", Table::kRight);
+    t.AddColumn("Lines/call", Table::kRight);
+    t.AddColumn("Density", Table::kRight);
+    t.AddColumn("Per call p10/p50/p90", Table::kRight);
+    t.AddColumn("Own density", Table::kRight);
+    t.AddColumn("Unused/call", Table::kRight);
+    t.AddColumn("Unused total", Table::kRight);
+    for (size_t i = 0; i < ranked.size() && i < o.m_Limit; ++i)
+    {
+      const Function& f = m.Functions()[ranked[i]];
+      const CallCounters& c = f.m_CallData;
+      const Distribution d = Summarize(c.m_InclUtil, 65);
+      char spread[64];
+      if (d.m_Count)
+        snprintf(spread, sizeof spread, "%.0f / %.0f / %.0f %%", d.m_P10 * 100.0 / 64, d.m_P50 * 100.0 / 64, d.m_P90 * 100.0 / 64);
+      else
+        snprintf(spread, sizeof spread, "-");
+      t.AddRow({ std::to_string(i + 1), f.m_Name, FormatCount(c.m_Calls), FormatDouble(c.MeanInclLines(), c.MeanInclLines() >= 100 ? 0 : 1), c.m_InclLines ? FormatPercent(c.InclDensity()) : "-",
+                 spread, c.m_SelfLines ? FormatPercent(c.SelfDensity()) : "-", FormatBytes(c.m_Calls ? c.InclUnusedBytes() / c.m_Calls : 0),
+                 FormatBytes(c.InclUnusedBytes()) });
+    }
+    out.TableOut(t);
+    out.Blank();
+    out.Code("Lines/call = distinct data lines that one call touched, with callees. Density = used bytes / (lines * 64).\n"
+             "Own density = the same for the instructions of the function itself. Unused = bytes in touched lines that the call did not use.\n");
+    return out.m_Text;
+  }
+
   void WriteReportJson(JsonWriter& j, const Model& m, const ReportOptions& o, bool for_html)
   {
     j.BeginObject();
@@ -1023,6 +1265,19 @@ namespace CacheSimAnalysis
     WriteFill(j, m.Totals().m_Fill[kLevelL1], &m.TotalUsedBytes(kLevelL1), true);
     j.KeyUInt("instructions", m.Totals().m_Instructions);
     j.KeyUInt("l2_data_misses", m.Totals().m_L2DMisses);
+    if (m.Summary().m_HasCallData)
+    {
+      const SerializedCallInfo& ci = m.Summary().m_CallInfo;
+      j.Key("calls");
+      j.BeginObject();
+      j.KeyUInt("complete", ci.m_Calls);
+      j.KeyUInt("partial", ci.m_PartialCalls);
+      j.KeyUInt("paths", ci.m_Paths);
+      j.KeyUInt("max_depth", ci.m_MaxDepth);
+      j.KeyUInt("return_mismatches", ci.m_Mismatches);
+      j.KeyNumber("density", m.CallTotals().InclDensity());
+      j.EndObject();
+    }
     j.EndObject();
 
     // Functions: all with fills or work, detailed for the top ones.
