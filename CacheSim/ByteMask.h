@@ -36,6 +36,18 @@ namespace CacheSim
 #endif
   }
 
+  /// Index of the lowest set bit. Requires v != 0.
+  inline uint32_t CountTrailingZeros64(uint64_t v)
+  {
+#if defined(_MSC_VER)
+    unsigned long index;
+    _BitScanForward64(&index, v);
+    return uint32_t(index);
+#else
+    return uint32_t(__builtin_ctzll(v));
+#endif
+  }
+
   /// Calls fn(line_address, byte_mask) one time for each line that [addr, addr + size) touches.
   template <typename Fn>
   inline void ForEachLine(uint64_t addr, uint64_t size, Fn&& fn)

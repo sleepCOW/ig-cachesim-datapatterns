@@ -47,6 +47,8 @@ set(CACHESIM_RAYLIB_DIR "" CACHE PATH "Root of a raylib source tree. When set, t
 
 add_subdirectory(udis86)
 add_subdirectory(CacheSim)
+add_subdirectory(Analysis)
+add_subdirectory(Tools)
 
 if (CACHESIM_BUILD_UI)
   find_package(Qt5 COMPONENTS Widgets QUIET)
@@ -57,9 +59,12 @@ if (CACHESIM_BUILD_UI)
   endif ()
 endif ()
 
+enable_testing()
+
 if (CACHESIM_BUILD_TESTS)
   if (EXISTS "${CMAKE_SOURCE_DIR}/googletest/googletest/src/gtest-all.cc")
     add_subdirectory(UnitTest)
+    add_test(NAME UnitTests COMMAND CacheSimUnitTest)
   else ()
     message(STATUS "googletest submodule not found: unit tests are not built")
   endif ()
@@ -67,4 +72,14 @@ endif ()
 
 if (CACHESIM_BUILD_EXAMPLES)
   add_subdirectory(Examples)
+
+  # Golden tests: capture the layout patterns and compare the utilization with the expected ranges.
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if (Python3_FOUND)
+    foreach (model jaguar zen2)
+      add_test(NAME LayoutPatterns_${model}
+        COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/Tools/golden_test.py"
+          $<TARGET_FILE:LayoutPatterns> $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden" ${model})
+    endforeach ()
+  endif ()
 endif ()

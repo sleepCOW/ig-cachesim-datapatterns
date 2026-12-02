@@ -232,9 +232,10 @@ namespace CacheSim
 
   struct RipFillHistogram
   {
-    RipFillHistogram() { memset(m_UsedBytes, 0, sizeof m_UsedBytes); }
+    RipFillHistogram() { memset(this, 0, sizeof *this); }
 
     uint32_t m_UsedBytes[kFillLevels][kUsedBytesBins];
+    uint32_t m_ByteUse[64];     ///< Memory fills that used byte N of the line.
   };
 
   /// Data fills by instruction address (all call stacks), by number of used bytes.
@@ -358,6 +359,11 @@ namespace CacheSim
 
         RipFillHistogram* histogram = g_RipHistograms.Insert(node->m_Rip);
         ++histogram->m_UsedBytes[level][used];
+        if (level == kFillMemory)
+        {
+          for (uint64_t mask = e.m_UsedMask; mask; mask &= mask - 1)
+            ++histogram->m_ByteUse[CountTrailingZeros64(mask)];
+        }
       }
     }
   };
@@ -1043,7 +1049,9 @@ void CacheSimEndCapture(bool save)
         SerializedRipFillHistogram h;
         memset(&h, 0, sizeof h);
         h.m_Rip = rip;
-        memcpy(h.m_UsedBytes, g_RipHistograms.Find(rip)->m_UsedBytes, sizeof h.m_UsedBytes);
+        const RipFillHistogram* source = g_RipHistograms.Find(rip);
+        memcpy(h.m_UsedBytes, source->m_UsedBytes, sizeof h.m_UsedBytes);
+        memcpy(h.m_ByteUse, source->m_ByteUse, sizeof h.m_ByteUse);
         welem(h);
       }
     }

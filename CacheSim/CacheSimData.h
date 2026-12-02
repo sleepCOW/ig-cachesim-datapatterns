@@ -164,14 +164,15 @@ namespace CacheSim
   };
   static_assert(sizeof(SerializedNodeFill) == 72, "bump version if you're changing this");
 
-  /// Data fills of one instruction address (all call stacks), by number of used bytes.
+  /// Data fills of one instruction address (all call stacks).
   struct SerializedRipFillHistogram
   {
     uint64_t m_Rip;
-    uint32_t m_UsedBytes[kFillLevels][kUsedBytesBins];
+    uint32_t m_UsedBytes[kFillLevels][kUsedBytesBins];  ///< Fills by number of used bytes.
+    uint32_t m_ByteUse[64];                             ///< Memory fills that used byte N of the line.
     uint32_t m_Padding;
   };
-  static_assert(sizeof(SerializedRipFillHistogram) == 536, "bump version if you're changing this");
+  static_assert(sizeof(SerializedRipFillHistogram) == 792, "bump version if you're changing this");
 
   struct SerializedInvalidInstruction
   {

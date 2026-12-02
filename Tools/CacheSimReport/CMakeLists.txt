@@ -1,0 +1,6 @@
+add_executable(CacheSimReport CacheSimReport.cpp)
+target_link_libraries(CacheSimReport PRIVATE CacheSimAnalysis)
+if (MSVC)
+  target_compile_options(CacheSimReport PRIVATE "/W4" "/utf-8")
+endif ()
+set_target_properties(CacheSimReport PROPERTIES FOLDER "Tools")

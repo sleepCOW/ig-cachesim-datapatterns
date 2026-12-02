@@ -79,9 +79,12 @@ namespace
     return state >> 8;
   }
 
+  // Each pattern has its own data. With a large last-level cache (Zen 2), a pattern that reads
+  // lines another pattern loaded adds its bytes to the fills of the other pattern.
   struct Data
   {
     std::vector<Particle>    m_Particles;
+    std::vector<Particle>    m_ParticlesForPosition;
     std::vector<float>       m_Life;
     std::vector<HotParticle> m_Hot;
     std::vector<ListNode>    m_Nodes;
@@ -121,7 +124,7 @@ namespace
   NOINLINE void AosReadPosition(const Data& d)
   {
     float sum = 0;
-    for (const Particle& p : d.m_Particles)
+    for (const Particle& p : d.m_ParticlesForPosition)
       sum += p.m_Position[0] + p.m_Position[1] + p.m_Position[2];
     g_Sink = int64_t(sum);
   }
@@ -241,6 +244,7 @@ namespace
     }
     for (size_t i = 0; i < d.m_Life.size(); ++i)
       d.m_Life[i] = float(i & 15);
+    d.m_ParticlesForPosition = d.m_Particles;
 
     // Linked list in a shuffled order, so that each step loads a new line.
     d.m_Nodes.resize(kParticles);

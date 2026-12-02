@@ -1,0 +1,1059 @@
+#include "Analysis/Report.h"
+#include "Analysis/Format.h"
+#include "Analysis/Symbols.h"
+
+#include <algorithm>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <time.h>
+#include <unordered_map>
+
+using namespace CacheSim;
+
+namespace CacheSimAnalysis
+{
+  namespace
+  {
+    const FillCounters& FillOf(const Counters& c, Level level)
+    {
+      return c.m_Fill[level];
+    }
+
+    std::string LevelTitle(Level level)
+    {
+      return level == kLevelMemory ? "memory fills" : "L1 data fills";
+    }
+
+    std::string FormatTime(uint64_t unix_seconds)
+    {
+      if (!unix_seconds)
+        return "unknown";
+      time_t t = time_t(unix_seconds);
+      struct tm tm_utc;
+#if defined(_WIN32)
+      gmtime_s(&tm_utc, &t);
+#else
+      gmtime_r(&t, &tm_utc);
+#endif
+      char text[32];
+      strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
+      return text;
+    }
+
+    std::string CacheDescription(const SerializedCaptureInfo& info)
+    {
+      char text[256];
+      if (info.m_L3Size)
+      {
+        snprintf(text, sizeof text, "L1D %u KB %u-way, L2 %u KB %u-way per core, L3 %u MB %u-way per %u cores",
+          info.m_L1DSize / 1024, info.m_L1DWays, info.m_L2Size / 1024, info.m_L2Ways,
+          info.m_L3Size / (1024 * 1024), info.m_L3Ways, info.m_L3CoresPerCache);
+      }
+      else
+      {
+        snprintf(text, sizeof text, "L1D %u KB %u-way, L2 %u MB %u-way per %u cores",
+          info.m_L1DSize / 1024, info.m_L1DWays, info.m_L2Size / (1024 * 1024), info.m_L2Ways, info.m_L2CoresPerCache);
+      }
+      return text;
+    }
+
+    double DecoderCoverage(const SerializedCaptureInfo& info)
+    {
+      return info.m_Instructions ? 1.0 - double(info.m_InvalidInstructions) / double(info.m_Instructions) : 1.0;
+    }
+
+    uint64_t HistogramFills(const UsedBytesHistogram& h)
+    {
+      uint64_t n = 0;
+      for (uint64_t b : h.m_Bins)
+        n += b;
+      return n;
+    }
+
+    /// One character for each 2 bytes of a line: '#' when at least half of the fills used them,
+    /// '+' when at least 10 %, '.' when any, '_' when none.
+    std::string ByteStrip(const uint64_t (&byte_use)[64], uint64_t fills)
+    {
+      std::string s;
+      for (int i = 0; i < 64; i += 2)
+      {
+        const uint64_t use = std::max(byte_use[i], byte_use[i + 1]);
+        const double share = fills ? double(use) / double(fills) : 0.0;
+        s += share >= 0.5 ? '#' : share >= 0.1 ? '+' : use ? '.' : '_';
+      }
+      return s;
+    }
+
+    std::string DistributionText(const Distribution& d)
+    {
+      if (!d.m_Count)
+        return "no fills";
+      char text[160];
+      snprintf(text, sizeof text, "min %u  p10 %u  p50 %u  p90 %u  max %u  mode %u  mean %.1f",
+        d.m_Min, d.m_P10, d.m_P50, d.m_P90, d.m_Max, d.m_Mode, d.m_Mean);
+      return text;
+    }
+
+    std::string ShortDistribution(const Distribution& d)
+    {
+      if (!d.m_Count)
+        return "-";
+      char text[48];
+      snprintf(text, sizeof text, "%u / %u / %u", d.m_P50, d.m_P90, d.m_Mode);
+      return text;
+    }
+
+    struct SourceCache
+    {
+      std::map<std::string, std::unique_ptr<std::vector<std::string>>> m_Files;
+
+      const std::vector<std::string>* Get(const std::string& path)
+      {
+        auto it = m_Files.find(path);
+        if (it != m_Files.end())
+          return it->second.get();
+        std::unique_ptr<std::vector<std::string>> lines;
+        std::ifstream in(path);
+        if (in)
+        {
+          lines.reset(new std::vector<std::string>());
+          std::string line;
+          while (std::getline(in, line))
+          {
+            if (!line.empty() && line.back() == '\r')
+              line.pop_back();
+            for (char& c : line)
+            {
+              if (c == '\t')
+                c = ' ';
+            }
+            lines->push_back(line);
+          }
+        }
+        const std::vector<std::string>* result = lines.get();
+        m_Files.emplace(path, std::move(lines));
+        return result;
+      }
+    };
+
+    SourceCache s_Sources;
+
+    std::string Trim(const std::string& s)
+    {
+      size_t b = 0;
+      while (b < s.size() && s[b] == ' ')
+        ++b;
+      return s.substr(b);
+    }
+
+    double SortValue(const Function& f, const ReportOptions& o)
+    {
+      const FillCounters& fill = FillOf(f.m_Self, o.m_Level);
+      switch (o.m_Sort)
+      {
+      case SortKey::kWasted:            return double(fill.WastedBytes());
+      case SortKey::kFills:             return double(fill.m_Fills);
+      case SortKey::kUtilization:       return -fill.Utilization();
+      case SortKey::kFetched:           return double(fill.FetchedBytes());
+      case SortKey::kInstructions:      return double(f.m_Self.m_Instructions);
+      case SortKey::kMisses:            return double(f.m_Self.m_L2DMisses);
+      case SortKey::kUnusedPrefetches:  return double(fill.m_UnusedPrefetches);
+      }
+      return 0;
+    }
+
+    // ---- JSON pieces -----------------------------------------------------------------------------
+
+    void WriteDistribution(JsonWriter& j, const Distribution& d)
+    {
+      j.BeginObject();
+      j.KeyUInt("count", d.m_Count);
+      j.KeyNumber("mean", d.m_Mean, 2);
+      j.KeyUInt("min", d.m_Min);
+      j.KeyUInt("p10", d.m_P10);
+      j.KeyUInt("p25", d.m_P25);
+      j.KeyUInt("p50", d.m_P50);
+      j.KeyUInt("p75", d.m_P75);
+      j.KeyUInt("p90", d.m_P90);
+      j.KeyUInt("p99", d.m_P99);
+      j.KeyUInt("max", d.m_Max);
+      j.KeyUInt("mode", d.m_Mode);
+      j.EndObject();
+    }
+
+    void WriteFill(JsonWriter& j, const FillCounters& f, const UsedBytesHistogram* histogram, bool include_bins)
+    {
+      j.BeginObject();
+      j.KeyUInt("fills", f.m_Fills);
+      j.KeyUInt("fetched_bytes", f.FetchedBytes());
+      j.KeyUInt("used_bytes", f.m_UsedBytes);
+      j.KeyNumber("utilization", f.Utilization());
+      j.KeyUInt("wasted_bytes", f.WastedBytes());
+      j.KeyUInt("written_bytes", f.m_WrittenBytes);
+      j.KeyUInt("unused_prefetches", f.m_UnusedPrefetches);
+      j.KeyUInt("stack_fills", f.m_StackFills);
+      if (histogram)
+      {
+        j.Key("used_bytes_per_fill");
+        WriteDistribution(j, histogram->Summary());
+        if (include_bins)
+        {
+          j.Key("used_bytes_histogram");
+          j.BeginArray();
+          for (uint64_t b : histogram->m_Bins)
+            j.UInt(b);
+          j.EndArray();
+        }
+      }
+      j.EndObject();
+    }
+
+    void WriteCapture(JsonWriter& j, const Model& m)
+    {
+      const CaptureSummary& s = m.Summary();
+      const SerializedCaptureInfo& info = s.m_Info;
+      j.BeginObject();
+      j.KeyString("file", s.m_Path);
+      j.KeyUInt("format_version", s.m_Version);
+      j.KeyBool("has_fill_data", s.m_HasFillData);
+      j.KeyString("model", s.m_Model);
+      j.KeyUInt("line_bytes", 64);
+      if (s.m_HasFillData)
+      {
+        j.Key("cache");
+        j.BeginObject();
+        j.Key("l1d"); j.BeginObject(); j.KeyUInt("bytes", info.m_L1DSize); j.KeyUInt("ways", info.m_L1DWays); j.EndObject();
+        j.Key("l2"); j.BeginObject(); j.KeyUInt("bytes", info.m_L2Size); j.KeyUInt("ways", info.m_L2Ways); j.KeyUInt("cores_per_cache", info.m_L2CoresPerCache); j.EndObject();
+        j.Key("l3");
+        if (info.m_L3Size)
+        {
+          j.BeginObject(); j.KeyUInt("bytes", info.m_L3Size); j.KeyUInt("ways", info.m_L3Ways); j.KeyUInt("cores_per_cache", info.m_L3CoresPerCache); j.EndObject();
+        }
+        else
+        {
+          j.Null();
+        }
+        j.EndObject();
+        j.KeyString("start_time", FormatTime(info.m_StartTime));
+        j.KeyNumber("duration_seconds", info.m_DurationMicroseconds / 1e6, 3);
+      }
+      j.KeyUInt("instructions", m.Totals().m_Instructions);
+      j.KeyUInt("nodes", s.m_NodeCount);
+      j.Key("threads");
+      j.BeginArray();
+      for (const SerializedThread& t : s.m_Threads)
+      {
+        j.BeginObject();
+        j.KeyUInt("id", t.m_ThreadId);
+        j.KeyInt("core", t.m_Core);
+        j.KeyUInt("instructions", t.m_Instructions);
+        j.EndObject();
+      }
+      j.EndArray();
+      if (s.m_HasFillData)
+      {
+        j.Key("decoder");
+        j.BeginObject();
+        j.KeyNumber("coverage", DecoderCoverage(info), 6);
+        j.KeyUInt("unknown_instructions", info.m_InvalidInstructions);
+        j.KeyUInt("operands_without_size", info.m_UnknownSizeOperands);
+        j.KeyUInt("bad_addresses", info.m_BadAddresses);
+        j.EndObject();
+        j.Key("accesses");
+        j.BeginObject();
+        j.KeyUInt("reads", info.m_Reads);
+        j.KeyUInt("writes", info.m_Writes);
+        j.KeyUInt("stack_reads", info.m_StackReads);
+        j.KeyUInt("stack_writes", info.m_StackWrites);
+        j.KeyUInt("prefetches", info.m_Prefetches);
+        j.EndObject();
+      }
+      j.EndObject();
+    }
+
+    void WriteDefinitions(JsonWriter& j)
+    {
+      j.BeginObject();
+      j.KeyString("fill", "One cache line (64 bytes) that the simulated cache loads. 'memory' fills come from DRAM; 'l1' fills go into the L1 data cache of one core. Stack lines and instruction fetch are not counted.");
+      j.KeyString("used_bytes", "Bytes of the line that instructions read or wrote between the fill and the eviction (byte granularity: one used bit counts as one byte).");
+      j.KeyString("utilization", "used_bytes / (fills * 64). 1.0 means every fetched byte was used.");
+      j.KeyString("wasted_bytes", "fills * 64 - used_bytes: memory bandwidth and cache space spent on bytes that nobody used.");
+      j.KeyString("used_bytes_per_fill", "Distribution over fills of the number of used bytes (0 to 64): percentiles, mode and mean.");
+      j.KeyString("byte_use", "For each byte offset 0 to 63 in a line: the share of memory fills that used this byte. Shows the hot fields of 64-byte aligned data.");
+      j.KeyString("attribution", "A fill counts for the instruction (and its call path) that caused the fill, also when other code uses the line later.");
+      j.KeyString("self", "Counters of the instructions of the function itself. 'inclusive' adds the callees.");
+      j.KeyString("l2_data_misses", "Legacy counter: data accesses that missed all simulated cache levels.");
+      j.EndObject();
+    }
+
+    void WriteFunctionBrief(JsonWriter& j, const Model& m, const Function& f)
+    {
+      (void)m;
+      j.KeyString("name", f.m_Name);
+      j.KeyString("module", f.m_Module);
+      j.KeyString("file", f.m_File);
+      j.KeyUInt("line", f.m_FirstLine);
+      j.KeyUInt("instructions", f.m_Self.m_Instructions);
+      j.KeyUInt("l2_data_misses", f.m_Self.m_L2DMisses);
+      j.Key("memory");
+      WriteFill(j, f.m_Self.m_Fill[kLevelMemory], &f.m_UsedBytes[kLevelMemory], false);
+      j.Key("l1");
+      WriteFill(j, f.m_Self.m_Fill[kLevelL1], &f.m_UsedBytes[kLevelL1], false);
+    }
+
+    void WriteByteUse(JsonWriter& j, const Function& f)
+    {
+      const uint64_t fills = HistogramFills(f.m_UsedBytes[kLevelMemory]);
+      j.BeginArray();
+      for (int b = 0; b < 64; ++b)
+        j.Number(fills ? double(f.m_ByteUse[b]) / double(fills) : 0.0, 3);
+      j.EndArray();
+    }
+
+    std::vector<std::pair<uint32_t, const Counters*>> SortedLines(const Function& f, Level level)
+    {
+      std::vector<std::pair<uint32_t, const Counters*>> lines;
+      for (const auto& entry : f.m_Lines)
+        lines.emplace_back(entry.first, &entry.second);
+      std::sort(lines.begin(), lines.end(), [&](const auto& a, const auto& b)
+      {
+        const uint64_t wa = a.second->m_Fill[level].WastedBytes();
+        const uint64_t wb = b.second->m_Fill[level].WastedBytes();
+        if (wa != wb)
+          return wa > wb;
+        return a.second->m_Instructions > b.second->m_Instructions;
+      });
+      return lines;
+    }
+
+    std::vector<uint32_t> SortedPaths(const Model& m, const Function& f, Level level)
+    {
+      std::vector<uint32_t> nodes = f.m_TreeNodes;
+      std::sort(nodes.begin(), nodes.end(), [&](uint32_t a, uint32_t b)
+      {
+        const uint64_t wa = m.Tree()[a].m_Self.m_Fill[level].WastedBytes();
+        const uint64_t wb = m.Tree()[b].m_Self.m_Fill[level].WastedBytes();
+        if (wa != wb)
+          return wa > wb;
+        return m.Tree()[a].m_Self.m_Instructions > m.Tree()[b].m_Self.m_Instructions;
+      });
+      return nodes;
+    }
+
+    std::string JoinPath(const std::vector<std::string>& path)
+    {
+      std::string s;
+      for (size_t i = 0; i < path.size(); ++i)
+        s += (i ? " > " : "") + path[i];
+      return s;
+    }
+
+    void WriteFunctionDetail(JsonWriter& j, const Model& m, const Function& f, const ReportOptions& o, size_t max_lines, size_t max_paths, bool with_source)
+    {
+      j.BeginObject();
+      WriteFunctionBrief(j, m, f);
+      j.KeyUInt("distinct_instructions", f.m_Rips);
+      j.Key("histogram_memory");
+      j.BeginArray();
+      for (uint64_t b : f.m_UsedBytes[kLevelMemory].m_Bins)
+        j.UInt(b);
+      j.EndArray();
+      j.Key("histogram_l1");
+      j.BeginArray();
+      for (uint64_t b : f.m_UsedBytes[kLevelL1].m_Bins)
+        j.UInt(b);
+      j.EndArray();
+      j.Key("byte_use");
+      WriteByteUse(j, f);
+
+      j.Key("lines");
+      j.BeginArray();
+      size_t emitted = 0;
+      for (const auto& entry : SortedLines(f, o.m_Level))
+      {
+        if (emitted++ == max_lines)
+          break;
+        const Counters& c = *entry.second;
+        j.BeginObject();
+        j.KeyUInt("line", entry.first);
+        j.KeyUInt("instructions", c.m_Instructions);
+        j.KeyUInt("l2_data_misses", c.m_L2DMisses);
+        j.KeyUInt("fills", c.m_Fill[o.m_Level].m_Fills);
+        j.KeyNumber("utilization", c.m_Fill[o.m_Level].Utilization());
+        j.KeyUInt("wasted_bytes", c.m_Fill[o.m_Level].WastedBytes());
+        if (with_source)
+          j.KeyString("source", Trim(SourceLine(f.m_File, entry.first)));
+        j.EndObject();
+      }
+      j.EndArray();
+
+      j.Key("call_paths");
+      j.BeginArray();
+      emitted = 0;
+      for (uint32_t node : SortedPaths(m, f, o.m_Level))
+      {
+        if (emitted++ == max_paths)
+          break;
+        const TreeNode& n = m.Tree()[node];
+        j.BeginObject();
+        j.Key("path");
+        j.BeginArray();
+        for (const std::string& name : m.PathOf(node))
+          j.String(name);
+        j.EndArray();
+        j.KeyUInt("instructions", n.m_Self.m_Instructions);
+        j.KeyUInt("fills", n.m_Self.m_Fill[o.m_Level].m_Fills);
+        j.KeyNumber("utilization", n.m_Self.m_Fill[o.m_Level].Utilization());
+        j.KeyUInt("wasted_bytes", n.m_Self.m_Fill[o.m_Level].WastedBytes());
+        j.EndObject();
+      }
+      j.EndArray();
+      j.EndObject();
+    }
+
+    void WriteTreeNode(JsonWriter& j, const Model& m, uint32_t index, const ReportOptions& o, uint64_t min_fetched, uint32_t depth)
+    {
+      const TreeNode& n = m.Tree()[index];
+      j.BeginObject();
+      j.KeyString("name", index == 0 ? std::string("(all threads)") : m.Functions()[n.m_Function].m_Name);
+      if (index)
+        j.KeyUInt("function", n.m_Function);
+      j.KeyUInt("instructions", n.m_Inclusive.m_Instructions);
+      j.KeyUInt("self_instructions", n.m_Self.m_Instructions);
+      for (uint32_t l = 0; l < kLevelCount; ++l)
+      {
+        const FillCounters& incl = n.m_Inclusive.m_Fill[l];
+        const FillCounters& self = n.m_Self.m_Fill[l];
+        j.Key(l == kLevelMemory ? "memory" : "l1");
+        j.BeginArray();   // [fills, used_bytes, self_fills, self_used_bytes]
+        j.UInt(incl.m_Fills);
+        j.UInt(incl.m_UsedBytes);
+        j.UInt(self.m_Fills);
+        j.UInt(self.m_UsedBytes);
+        j.EndArray();
+      }
+
+      std::vector<uint32_t> children = n.m_Children;
+      std::sort(children.begin(), children.end(), [&](uint32_t a, uint32_t b)
+      {
+        return m.Tree()[a].m_Inclusive.m_Fill[o.m_Level].FetchedBytes() > m.Tree()[b].m_Inclusive.m_Fill[o.m_Level].FetchedBytes();
+      });
+
+      j.Key("children");
+      j.BeginArray();
+      if (depth < o.m_TreeDepth)
+      {
+        for (uint32_t c : children)
+        {
+          const TreeNode& child = m.Tree()[c];
+          if (child.m_Inclusive.m_Fill[o.m_Level].FetchedBytes() < min_fetched && child.m_Inclusive.m_Instructions < min_fetched)
+            continue;
+          WriteTreeNode(j, m, c, o, min_fetched, depth + 1);
+        }
+      }
+      j.EndArray();
+      j.EndObject();
+    }
+
+    // ---- Text pieces -----------------------------------------------------------------------------
+
+    struct Out
+    {
+      const ReportOptions& m_Options;
+      std::string          m_Text;
+
+      bool Markdown() const { return m_Options.m_Format == OutputFormat::kMarkdown; }
+
+      void Heading(const std::string& title, int level = 2)
+      {
+        if (Markdown())
+          m_Text += std::string(size_t(level), '#') + " " + title + "\n\n";
+        else
+          m_Text += title + "\n";
+      }
+
+      void Line(const std::string& text)
+      {
+        m_Text += Markdown() ? text + "  \n" : "  " + text + "\n";
+      }
+
+      void Code(const std::string& text)
+      {
+        if (Markdown())
+          m_Text += "```\n" + text + "```\n";
+        else
+          m_Text += text;
+      }
+
+      void TableOut(const Table& t)
+      {
+        m_Text += Markdown() ? t.Markdown() : t.Text();
+      }
+
+      void Blank()
+      {
+        m_Text += "\n";
+      }
+    };
+
+    void CaptureHeader(Out& out, const Model& m)
+    {
+      const CaptureSummary& s = m.Summary();
+      const SerializedCaptureInfo& info = s.m_Info;
+      out.Heading("CacheSim capture " + BaseName(s.m_Path), 1);
+      if (s.m_HasFillData)
+      {
+        out.Line("Model " + s.m_Model + " (" + CacheDescription(info) + ")");
+        out.Line("Started " + FormatTime(info.m_StartTime) + "   Duration " + FormatDouble(info.m_DurationMicroseconds / 1e6, 1) + " s   Threads " +
+                 std::to_string(s.m_Threads.size()) + "   Instructions " + FormatCount(m.Totals().m_Instructions));
+        out.Line("Decoder: " + FormatPercent(DecoderCoverage(info), 3) + " of instructions known, " + std::to_string(info.m_UnknownSizeOperands) +
+                 " operands without size, " + std::to_string(info.m_BadAddresses) + " bad addresses");
+        if (info.m_InvalidInstructions)
+          out.Line("Warning: " + std::to_string(info.m_InvalidInstructions) + " instructions were not decoded. Their memory accesses are missing.");
+      }
+      else
+      {
+        out.Line("Format version " + std::to_string(s.m_Version) + ": this capture has no fill data. Only the legacy hit and miss counters are available.");
+        out.Line("Instructions " + FormatCount(m.Totals().m_Instructions));
+      }
+      out.Blank();
+    }
+
+    void LevelSummary(Out& out, const Model& m, Level level)
+    {
+      const FillCounters& f = m.Totals().m_Fill[level];
+      const Distribution d = m.TotalUsedBytes(level).Summary();
+      out.Heading(level == kLevelMemory ? "Data fetched from memory (memory fills, stack lines not included)" : "L1 data fills");
+      out.Line("Fills " + FormatCount(f.m_Fills) + "   Fetched " + FormatBytes(f.FetchedBytes()) + "   Used " + FormatBytes(f.m_UsedBytes) +
+               "   Utilization " + FormatPercent(f.Utilization()) + "   Wasted " + FormatBytes(f.WastedBytes()));
+      out.Line("Used bytes per fill: " + DistributionText(d));
+      if (f.m_UnusedPrefetches || f.m_StackFills)
+        out.Line("Unused prefetches " + FormatCount(f.m_UnusedPrefetches) + "   Stack fills " + FormatCount(f.m_StackFills));
+      out.Blank();
+    }
+
+    void HistogramBars(Out& out, const UsedBytesHistogram& h)
+    {
+      const uint64_t total = HistogramFills(h);
+      if (!total)
+        return;
+      // Buckets keep the chart short: 0, 1, 2, 3-4, 5-8, 9-16, 17-32, 33-63, 64.
+      static const uint32_t kEdges[][2] = { { 0, 0 }, { 1, 1 }, { 2, 2 }, { 3, 4 }, { 5, 8 }, { 9, 16 }, { 17, 32 }, { 33, 63 }, { 64, 64 } };
+      std::string text;
+      for (const auto& edge : kEdges)
+      {
+        uint64_t n = 0;
+        for (uint32_t b = edge[0]; b <= edge[1]; ++b)
+          n += h.m_Bins[b];
+        const double share = double(n) / double(total);
+        char label[16];
+        if (edge[0] == edge[1])
+          snprintf(label, sizeof label, "%5u B", edge[0]);
+        else
+          snprintf(label, sizeof label, "%2u-%2u B", edge[0], edge[1]);
+        const int bar = int(share * 40.0 + 0.5);
+        char line[128];
+        snprintf(line, sizeof line, "  %s |%-40s %5.1f %%\n", label, std::string(size_t(bar), '#').c_str(), share * 100.0);
+        text += line;
+      }
+      out.Code(text);
+    }
+
+    Table FunctionTable(const Model& m, const std::vector<uint32_t>& ranked, const ReportOptions& o, size_t limit)
+    {
+      Table t;
+      t.AddColumn("#", Table::kRight);
+      t.AddColumn("Function", Table::kLeft, 56);
+      t.AddColumn("Fills", Table::kRight);
+      t.AddColumn("Util", Table::kRight);
+      t.AddColumn("Wasted", Table::kRight);
+      t.AddColumn("Used B p50/p90/mode", Table::kRight);
+      t.AddColumn("Instr", Table::kRight);
+      t.AddColumn("Bytes used in line (2 B per char)", Table::kLeft);
+      for (size_t i = 0; i < ranked.size() && i < limit; ++i)
+      {
+        const Function& f = m.Functions()[ranked[i]];
+        const FillCounters& fill = f.m_Self.m_Fill[o.m_Level];
+        const std::string strip = o.m_Level == kLevelMemory ? ByteStrip(f.m_ByteUse, HistogramFills(f.m_UsedBytes[kLevelMemory])) : std::string("-");
+        t.AddRow({ std::to_string(i + 1), f.m_Name, FormatCount(fill.m_Fills), FormatPercent(fill.Utilization()),
+                   FormatBytes(fill.WastedBytes()), ShortDistribution(f.m_UsedBytes[o.m_Level].Summary()),
+                   FormatCount(f.m_Self.m_Instructions), o.m_Format == OutputFormat::kMarkdown ? "`" + strip + "`" : strip });
+      }
+      return t;
+    }
+
+    std::string Legend()
+    {
+      return "Util = used bytes / fetched bytes. Wasted = fetched bytes that nobody used. Used B = used bytes per fill.\n"
+             "Byte strip: '#' >= 50 % of fills use these bytes, '+' >= 10 %, '.' some, '_' none.\n";
+    }
+  }
+
+  bool ParseSortKey(const std::string& text, SortKey* key)
+  {
+    static const std::pair<const char*, SortKey> kNames[] =
+    {
+      { "wasted", SortKey::kWasted }, { "fills", SortKey::kFills }, { "util", SortKey::kUtilization },
+      { "utilization", SortKey::kUtilization }, { "fetched", SortKey::kFetched }, { "instructions", SortKey::kInstructions },
+      { "misses", SortKey::kMisses }, { "prefetch", SortKey::kUnusedPrefetches },
+    };
+    for (const auto& n : kNames)
+    {
+      if (text == n.first)
+      {
+        *key = n.second;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const char* SortKeyName(SortKey key)
+  {
+    switch (key)
+    {
+    case SortKey::kWasted:            return "wasted";
+    case SortKey::kFills:             return "fills";
+    case SortKey::kUtilization:       return "util";
+    case SortKey::kFetched:           return "fetched";
+    case SortKey::kInstructions:      return "instructions";
+    case SortKey::kMisses:            return "misses";
+    case SortKey::kUnusedPrefetches:  return "prefetch";
+    }
+    return "wasted";
+  }
+
+  std::string SourceLine(const std::string& file, uint32_t line)
+  {
+    if (file.empty() || line == 0)
+      return std::string();
+    const std::vector<std::string>* lines = s_Sources.Get(file);
+    if (!lines || line > lines->size())
+      return std::string();
+    return (*lines)[line - 1];
+  }
+
+  std::vector<uint32_t> RankFunctions(const Model& m, const ReportOptions& o)
+  {
+    std::vector<uint32_t> ranked;
+    for (const Function& f : m.Functions())
+    {
+      const FillCounters& fill = f.m_Self.m_Fill[o.m_Level];
+      if (o.m_Sort == SortKey::kUtilization && fill.m_Fills < o.m_MinFills)
+        continue;
+      if (!f.m_Self.m_Instructions && !fill.m_Fills)
+        continue;
+      ranked.push_back(f.m_Index);
+    }
+    std::stable_sort(ranked.begin(), ranked.end(), [&](uint32_t a, uint32_t b)
+    {
+      return SortValue(m.Functions()[a], o) > SortValue(m.Functions()[b], o);
+    });
+    return ranked;
+  }
+
+  std::string ReportSummary(const Model& m, const ReportOptions& o)
+  {
+    if (o.m_Format == OutputFormat::kJson)
+    {
+      JsonWriter j;
+      j.BeginObject();
+      j.KeyString("schema", "cachesim-report/1");
+      j.KeyString("view", "summary");
+      j.Key("capture");
+      WriteCapture(j, m);
+      j.Key("totals");
+      j.BeginObject();
+      j.Key("memory");
+      WriteFill(j, m.Totals().m_Fill[kLevelMemory], &m.TotalUsedBytes(kLevelMemory), true);
+      j.Key("l1");
+      WriteFill(j, m.Totals().m_Fill[kLevelL1], &m.TotalUsedBytes(kLevelL1), true);
+      j.EndObject();
+      j.KeyString("sort", SortKeyName(o.m_Sort));
+      j.KeyString("level", LevelName(o.m_Level));
+      j.Key("functions");
+      j.BeginArray();
+      const std::vector<uint32_t> ranked = RankFunctions(m, o);
+      for (size_t i = 0; i < ranked.size() && i < std::min<size_t>(o.m_Limit, 15); ++i)
+      {
+        j.BeginObject();
+        j.KeyUInt("rank", i + 1);
+        WriteFunctionBrief(j, m, m.Functions()[ranked[i]]);
+        j.EndObject();
+      }
+      j.EndArray();
+      j.Key("definitions");
+      WriteDefinitions(j);
+      j.EndObject();
+      return j.Text() + "\n";
+    }
+
+    Out out{ o, std::string() };
+    CaptureHeader(out, m);
+    if (m.Summary().m_HasFillData)
+    {
+      LevelSummary(out, m, kLevelMemory);
+      LevelSummary(out, m, kLevelL1);
+      out.Heading("Used bytes per " + LevelTitle(o.m_Level).substr(0, LevelTitle(o.m_Level).size() - 1) + " (share of fills)");
+      HistogramBars(out, m.TotalUsedBytes(o.m_Level));
+      out.Blank();
+    }
+
+    out.Heading("Top functions by " + std::string(SortKeyName(o.m_Sort)) + " (" + LevelTitle(o.m_Level) + ")");
+    out.TableOut(FunctionTable(m, RankFunctions(m, o), o, std::min<size_t>(o.m_Limit, 15)));
+    out.Blank();
+    out.Code(Legend());
+    out.Line("Details: CacheSimReport <capture> function <name>   Call tree: CacheSimReport <capture> tree");
+    return out.m_Text;
+  }
+
+  std::string ReportTop(const Model& m, const ReportOptions& o)
+  {
+    const std::vector<uint32_t> ranked = RankFunctions(m, o);
+    if (o.m_Format == OutputFormat::kJson)
+    {
+      JsonWriter j;
+      j.BeginObject();
+      j.KeyString("schema", "cachesim-report/1");
+      j.KeyString("view", "top");
+      j.KeyString("capture", m.Summary().m_Path);
+      j.KeyString("sort", SortKeyName(o.m_Sort));
+      j.KeyString("level", LevelName(o.m_Level));
+      j.KeyUInt("total_functions", ranked.size());
+      j.Key("functions");
+      j.BeginArray();
+      for (size_t i = 0; i < ranked.size() && i < o.m_Limit; ++i)
+      {
+        j.BeginObject();
+        j.KeyUInt("rank", i + 1);
+        WriteFunctionBrief(j, m, m.Functions()[ranked[i]]);
+        j.EndObject();
+      }
+      j.EndArray();
+      j.EndObject();
+      return j.Text() + "\n";
+    }
+
+    Out out{ o, std::string() };
+    out.Heading("Top functions by " + std::string(SortKeyName(o.m_Sort)) + " (" + LevelTitle(o.m_Level) + "), " +
+                std::to_string(std::min<size_t>(o.m_Limit, ranked.size())) + " of " + std::to_string(ranked.size()));
+    out.TableOut(FunctionTable(m, ranked, o, o.m_Limit));
+    out.Blank();
+    out.Code(Legend());
+    return out.m_Text;
+  }
+
+  std::string ReportFunction(const Model& m, uint32_t function, const ReportOptions& o)
+  {
+    const Function& f = m.Functions()[function];
+    if (o.m_Format == OutputFormat::kJson)
+    {
+      JsonWriter j;
+      j.BeginObject();
+      j.KeyString("schema", "cachesim-report/1");
+      j.KeyString("view", "function");
+      j.KeyString("capture", m.Summary().m_Path);
+      j.KeyString("level", LevelName(o.m_Level));
+      j.Key("function");
+      WriteFunctionDetail(j, m, f, o, 40, 20, o.m_ShowSource);
+      j.EndObject();
+      return j.Text() + "\n";
+    }
+
+    Out out{ o, std::string() };
+    out.Heading("Function " + f.m_Name, 1);
+    std::string where = f.m_Module;
+    if (!f.m_File.empty())
+      where += "   " + f.m_File + ":" + std::to_string(f.m_FirstLine);
+    out.Line(where);
+    out.Line("Instructions " + FormatCount(f.m_Self.m_Instructions) + "   Distinct instructions " + std::to_string(f.m_Rips) +
+             "   L2 data misses " + FormatCount(f.m_Self.m_L2DMisses));
+    out.Blank();
+
+    for (Level level : { kLevelMemory, kLevelL1 })
+    {
+      const FillCounters& fill = f.m_Self.m_Fill[level];
+      out.Heading(level == kLevelMemory ? "Memory fills" : "L1 data fills", 2);
+      out.Line("Fills " + FormatCount(fill.m_Fills) + "   Fetched " + FormatBytes(fill.FetchedBytes()) + "   Used " + FormatBytes(fill.m_UsedBytes) +
+               "   Utilization " + FormatPercent(fill.Utilization()) + "   Wasted " + FormatBytes(fill.WastedBytes()) +
+               "   Written " + FormatBytes(fill.m_WrittenBytes));
+      out.Line("Used bytes per fill: " + DistributionText(f.m_UsedBytes[level].Summary()));
+      if (fill.m_UnusedPrefetches || fill.m_StackFills)
+        out.Line("Unused prefetches " + FormatCount(fill.m_UnusedPrefetches) + "   Stack fills " + FormatCount(fill.m_StackFills));
+      out.Blank();
+    }
+
+    out.Heading("Used bytes per " + LevelTitle(o.m_Level).substr(0, LevelTitle(o.m_Level).size() - 1));
+    HistogramBars(out, f.m_UsedBytes[o.m_Level]);
+    out.Blank();
+
+    const uint64_t memory_fills = HistogramFills(f.m_UsedBytes[kLevelMemory]);
+    if (memory_fills)
+    {
+      out.Heading("Bytes used in a fetched line (memory fills; offset 0 to 63, 2 bytes per char)");
+      out.Code("  " + ByteStrip(f.m_ByteUse, memory_fills) + "\n");
+      std::string ranges;
+      int start = -1;
+      for (int b = 0; b <= 64; ++b)
+      {
+        const bool hot = b < 64 && double(f.m_ByteUse[b]) / double(memory_fills) >= 0.10;
+        if (hot && start < 0)
+          start = b;
+        if (!hot && start >= 0)
+        {
+          uint64_t peak = 0;
+          for (int k = start; k < b; ++k)
+            peak = std::max(peak, f.m_ByteUse[k]);
+          ranges += (ranges.empty() ? "" : ", ") + std::string("bytes ") + std::to_string(start) + "-" + std::to_string(b - 1) + " (" +
+                    FormatPercent(double(peak) / double(memory_fills), 0) + ")";
+          start = -1;
+        }
+      }
+      out.Line("Used by at least 10 % of fills: " + (ranges.empty() ? std::string("none") : ranges));
+      out.Blank();
+    }
+
+    Table lines;
+    lines.AddColumn("Line", Table::kRight);
+    lines.AddColumn("Fills", Table::kRight);
+    lines.AddColumn("Util", Table::kRight);
+    lines.AddColumn("Wasted", Table::kRight);
+    lines.AddColumn("Instr", Table::kRight);
+    lines.AddColumn("Source", Table::kLeft, 80);
+    size_t emitted = 0;
+    for (const auto& entry : SortedLines(f, o.m_Level))
+    {
+      if (emitted++ == 15)
+        break;
+      const FillCounters& fill = entry.second->m_Fill[o.m_Level];
+      lines.AddRow({ std::to_string(entry.first), FormatCount(fill.m_Fills), FormatPercent(fill.Utilization()), FormatBytes(fill.WastedBytes()),
+                     FormatCount(entry.second->m_Instructions), o.m_ShowSource ? Trim(SourceLine(f.m_File, entry.first)) : std::string() });
+    }
+    out.Heading("Source lines by wasted bytes (" + LevelTitle(o.m_Level) + ")");
+    out.TableOut(lines);
+    out.Blank();
+
+    Table paths;
+    paths.AddColumn("Wasted", Table::kRight);
+    paths.AddColumn("Util", Table::kRight);
+    paths.AddColumn("Instr", Table::kRight);
+    paths.AddColumn("Call path", Table::kLeft, 140);
+    emitted = 0;
+    for (uint32_t node : SortedPaths(m, f, o.m_Level))
+    {
+      if (emitted++ == 10)
+        break;
+      const TreeNode& n = m.Tree()[node];
+      const FillCounters& fill = n.m_Self.m_Fill[o.m_Level];
+      paths.AddRow({ FormatBytes(fill.WastedBytes()), FormatPercent(fill.Utilization()), FormatCount(n.m_Self.m_Instructions), JoinPath(m.PathOf(node)) });
+    }
+    out.Heading("Call paths of this function (self counters)");
+    out.TableOut(paths);
+    out.Blank();
+    out.Code(Legend());
+    return out.m_Text;
+  }
+
+  std::string ReportTree(const Model& m, const ReportOptions& o)
+  {
+    const uint64_t total = m.Tree()[0].m_Inclusive.m_Fill[o.m_Level].FetchedBytes();
+    const uint64_t total_instructions = m.Tree()[0].m_Inclusive.m_Instructions;
+    const uint64_t min_fetched = uint64_t(double(total) * o.m_MinShare);
+
+    if (o.m_Format == OutputFormat::kJson)
+    {
+      JsonWriter j;
+      j.BeginObject();
+      j.KeyString("schema", "cachesim-report/1");
+      j.KeyString("view", "tree");
+      j.KeyString("capture", m.Summary().m_Path);
+      j.KeyString("level", LevelName(o.m_Level));
+      j.KeyNumber("min_share", o.m_MinShare);
+      j.KeyString("fill_arrays", "[inclusive fills, inclusive used bytes, self fills, self used bytes]");
+      j.Key("root");
+      WriteTreeNode(j, m, 0, o, std::max<uint64_t>(min_fetched, 1), 0);
+      j.EndObject();
+      return j.Text() + "\n";
+    }
+
+    Table t;
+    t.AddColumn("Wasted", Table::kRight);
+    t.AddColumn("Util", Table::kRight);
+    t.AddColumn("Fetched", Table::kRight);
+    t.AddColumn("Self wasted", Table::kRight);
+    t.AddColumn("Instr", Table::kRight);
+    t.AddColumn("Function", Table::kLeft);
+
+    struct Item { uint32_t m_Node; uint32_t m_Depth; };
+    std::vector<Item> stack;
+    stack.push_back({ 0, 0 });
+    size_t rows = 0;
+    const size_t max_rows = std::max<size_t>(o.m_Limit * 8, 200);
+    while (!stack.empty() && rows < max_rows)
+    {
+      const Item item = stack.back();
+      stack.pop_back();
+      const TreeNode& n = m.Tree()[item.m_Node];
+      const FillCounters& incl = n.m_Inclusive.m_Fill[o.m_Level];
+      const FillCounters& self = n.m_Self.m_Fill[o.m_Level];
+      const std::string name = item.m_Node == 0 ? std::string("(all threads)") : m.Functions()[n.m_Function].m_Name;
+      t.AddRow({ FormatBytes(incl.WastedBytes()), FormatPercent(incl.Utilization()), FormatBytes(incl.FetchedBytes()), FormatBytes(self.WastedBytes()),
+                 FormatCount(n.m_Inclusive.m_Instructions), std::string(item.m_Depth * 2, ' ') + Ellipsize(name, 90) });
+      ++rows;
+
+      if (item.m_Depth >= o.m_TreeDepth)
+        continue;
+      std::vector<uint32_t> children;
+      for (uint32_t c : n.m_Children)
+      {
+        const TreeNode& child = m.Tree()[c];
+        const bool big_fill = child.m_Inclusive.m_Fill[o.m_Level].FetchedBytes() >= std::max<uint64_t>(min_fetched, 1);
+        const bool big_work = double(child.m_Inclusive.m_Instructions) >= double(total_instructions) * o.m_MinShare * 4;
+        if (big_fill || big_work)
+          children.push_back(c);
+      }
+      std::sort(children.begin(), children.end(), [&](uint32_t a, uint32_t b)
+      {
+        return m.Tree()[a].m_Inclusive.m_Fill[o.m_Level].FetchedBytes() < m.Tree()[b].m_Inclusive.m_Fill[o.m_Level].FetchedBytes();
+      });
+      for (uint32_t c : children)
+        stack.push_back({ c, item.m_Depth + 1 });
+    }
+
+    Out out{ o, std::string() };
+    out.Heading("Call tree (" + LevelTitle(o.m_Level) + ", inclusive). Hidden: nodes below " + FormatPercent(o.m_MinShare) + " of fetched bytes.");
+    out.TableOut(t);
+    out.Blank();
+    out.Code(Legend());
+    return out.m_Text;
+  }
+
+  std::string ReportLines(const Model& m, uint32_t function, const ReportOptions& o)
+  {
+    const Function& f = m.Functions()[function];
+    uint32_t first = ~0u, last = 0;
+    for (const auto& entry : f.m_Lines)
+    {
+      if (!entry.first)
+        continue;
+      first = std::min(first, entry.first);
+      last = std::max(last, entry.first);
+    }
+
+    if (o.m_Format == OutputFormat::kJson)
+    {
+      JsonWriter j;
+      j.BeginObject();
+      j.KeyString("schema", "cachesim-report/1");
+      j.KeyString("view", "lines");
+      j.KeyString("function", f.m_Name);
+      j.KeyString("file", f.m_File);
+      j.KeyString("level", LevelName(o.m_Level));
+      j.Key("lines");
+      j.BeginArray();
+      for (const auto& entry : f.m_Lines)
+      {
+        const FillCounters& fill = entry.second.m_Fill[o.m_Level];
+        j.BeginObject();
+        j.KeyUInt("line", entry.first);
+        j.KeyUInt("instructions", entry.second.m_Instructions);
+        j.KeyUInt("fills", fill.m_Fills);
+        j.KeyNumber("utilization", fill.Utilization());
+        j.KeyUInt("wasted_bytes", fill.WastedBytes());
+        j.KeyUInt("l2_data_misses", entry.second.m_L2DMisses);
+        j.KeyString("source", SourceLine(f.m_File, entry.first));
+        j.EndObject();
+      }
+      j.EndArray();
+      j.EndObject();
+      return j.Text() + "\n";
+    }
+
+    Out out{ o, std::string() };
+    out.Heading("Annotated source of " + f.m_Name + " (" + LevelTitle(o.m_Level) + ")", 1);
+    out.Line(f.m_File.empty() ? std::string("No source file in the symbols.") : f.m_File);
+    out.Blank();
+    if (first == ~0u)
+      return out.m_Text;
+
+    std::string text;
+    const uint32_t from = first > 3 ? first - 3 : 1;
+    for (uint32_t line = from; line <= last + 2; ++line)
+    {
+      auto it = f.m_Lines.find(line);
+      char metrics[96] = "";
+      if (it != f.m_Lines.end())
+      {
+        const FillCounters& fill = it->second.m_Fill[o.m_Level];
+        if (fill.m_Fills)
+          snprintf(metrics, sizeof metrics, "%9s %6s %9s %8s", FormatCount(fill.m_Fills).c_str(), FormatPercent(fill.Utilization(), 0).c_str(),
+                   FormatBytes(fill.WastedBytes()).c_str(), FormatCount(it->second.m_Instructions).c_str());
+        else
+          snprintf(metrics, sizeof metrics, "%9s %6s %9s %8s", "", "", "", FormatCount(it->second.m_Instructions).c_str());
+      }
+      else
+      {
+        snprintf(metrics, sizeof metrics, "%9s %6s %9s %8s", "", "", "", "");
+      }
+      char prefix[160];
+      snprintf(prefix, sizeof prefix, "%s %5u | ", metrics, line);
+      text += prefix + SourceLine(f.m_File, line) + "\n";
+    }
+    char header[160];
+    snprintf(header, sizeof header, "%9s %6s %9s %8s %5s |\n", "Fills", "Util", "Wasted", "Instr", "Line");
+    out.Code(header + text);
+    return out.m_Text;
+  }
+
+  void WriteReportJson(JsonWriter& j, const Model& m, const ReportOptions& o, bool for_html)
+  {
+    j.BeginObject();
+    j.KeyString("schema", "cachesim-report/1");
+    j.KeyString("view", "full");
+    j.Key("capture");
+    WriteCapture(j, m);
+    j.Key("definitions");
+    WriteDefinitions(j);
+    j.Key("totals");
+    j.BeginObject();
+    j.Key("memory");
+    WriteFill(j, m.Totals().m_Fill[kLevelMemory], &m.TotalUsedBytes(kLevelMemory), true);
+    j.Key("l1");
+    WriteFill(j, m.Totals().m_Fill[kLevelL1], &m.TotalUsedBytes(kLevelL1), true);
+    j.KeyUInt("instructions", m.Totals().m_Instructions);
+    j.KeyUInt("l2_data_misses", m.Totals().m_L2DMisses);
+    j.EndObject();
+
+    // Functions: all with fills or work, detailed for the top ones.
+    ReportOptions rank_options = o;
+    rank_options.m_Sort = SortKey::kWasted;
+    const std::vector<uint32_t> ranked = RankFunctions(m, rank_options);
+    const size_t max_functions = for_html ? 3000 : 1000;
+    const size_t detailed = for_html ? 300 : 100;
+    j.Key("functions");
+    j.BeginArray();
+    for (size_t i = 0; i < ranked.size() && i < max_functions; ++i)
+    {
+      const Function& f = m.Functions()[ranked[i]];
+      if (i < detailed)
+      {
+        WriteFunctionDetail(j, m, f, o, 30, 12, true);
+      }
+      else
+      {
+        j.BeginObject();
+        WriteFunctionBrief(j, m, f);
+        j.EndObject();
+      }
+    }
+    j.EndArray();
+
+    const uint64_t total = m.Tree()[0].m_Inclusive.m_Fill[o.m_Level].FetchedBytes();
+    ReportOptions tree_options = o;
+    tree_options.m_TreeDepth = 40;
+    j.Key("tree");
+    WriteTreeNode(j, m, 0, tree_options, std::max<uint64_t>(uint64_t(double(total) * (for_html ? 0.001 : 0.005)), 1), 0);
+    j.EndObject();
+  }
+}
