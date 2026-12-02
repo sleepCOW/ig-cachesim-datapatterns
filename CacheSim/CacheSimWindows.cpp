@@ -187,6 +187,9 @@ static LONG WINAPI StepFilter(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Contex
   using namespace CacheSim;
   if (STATUS_SINGLE_STEP == ExcInfo->ExceptionRecord->ExceptionCode)
   {
+    // The trap flag stays clear: the exit code of the thread runs without tracing.
+    if (s_ThreadState.m_Exiting)
+      return EXCEPTION_CONTINUE_EXECUTION;
 
     // Make sure the thread state is up to date.
     LONG curr_gen = g_Generation;
@@ -345,7 +348,11 @@ bool CacheSimStartCapture()
 
     if (HANDLE h = OpenThread(THREAD_ALL_ACCESS, FALSE, (DWORD)mapping.m_ThreadId))
     {
-      thread_handles[thread_count++] = h;
+      // The mapping can outlive its thread, and Windows can give the ID to a thread of another process.
+      if (GetProcessIdOfThread(h) == GetCurrentProcessId())
+        thread_handles[thread_count++] = h;
+      else
+        CloseHandle(h);
     }
   }
 
@@ -541,4 +548,16 @@ __declspec(dllexport)
 uint64_t CacheSimGetCurrentThreadId()
 {
   return GetCurrentThreadId();
+}
+// A thread that exits runs more code after the loader frees its TLS, and the trap handler reads
+// s_ThreadState from TLS. DLL_THREAD_DETACH comes before the loader frees the TLS. The next trap
+// sees m_Exiting and does not set the trap flag again, so the rest of the exit is not traced.
+BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID)
+{
+  if (reason == DLL_THREAD_DETACH)
+  {
+    CacheSim::s_ThreadState.m_Exiting = true;
+    CacheSimSetThreadCoreMapping(GetCurrentThreadId(), -1);
+  }
+  return TRUE;
 }

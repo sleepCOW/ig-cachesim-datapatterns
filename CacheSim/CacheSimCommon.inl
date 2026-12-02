@@ -56,6 +56,7 @@ namespace CacheSim
     uint32_t    m_ThreadSlot;                 ///< Index into g_Threads.
     uint64_t    m_StackLow;                   ///< Stack range of the thread: [low, high). Zero when not known.
     uint64_t    m_StackHigh;
+    bool        m_Exiting;                    ///< The thread exits. The trap handler stops the tracing of this thread.
   };
 
 #if defined(_MSC_VER)
