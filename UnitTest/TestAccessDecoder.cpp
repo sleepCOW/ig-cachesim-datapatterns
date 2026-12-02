@@ -478,3 +478,35 @@ TEST_F(DecoderFixture, NonSimdZeroFMapGoesToUdis86)
   ASSERT_EQ(1u, m_Insn.m_AccessCount);
   ExpectAccess(0, m_Gpr[RCX], 1, kMemRead);
 }
+
+TEST_F(DecoderFixture, WaitHintHasNoAccess)
+{
+  Decode({ 0x0F, 0x01, 0xFA });                              // monitorx
+  EXPECT_FALSE(m_Insn.m_Flags & kDecodeInvalid);
+  EXPECT_EQ(3u, m_Insn.m_Length);
+  EXPECT_EQ(0u, m_Insn.m_AccessCount);
+}
+
+TEST_F(DecoderFixture, ShadowStackReadHasNoAccess)
+{
+  Decode({ 0xF3, 0x49, 0x0F, 0x1E, 0xCA });                  // rdsspq r10
+  EXPECT_FALSE(m_Insn.m_Flags & kDecodeInvalid);
+  EXPECT_EQ(5u, m_Insn.m_Length);
+  EXPECT_EQ(0u, m_Insn.m_AccessCount);
+}
+
+TEST_F(DecoderFixture, HintNopWithMemoryOperandHasNoAccess)
+{
+  Decode({ 0x0F, 0x1F, 0x44, 0x00, 0x00 });                  // nop dword [rax+rax+0]
+  EXPECT_FALSE(m_Insn.m_Flags & kDecodeInvalid);
+  EXPECT_EQ(5u, m_Insn.m_Length);
+  EXPECT_EQ(0u, m_Insn.m_AccessCount);
+}
+
+TEST_F(DecoderFixture, ClzeroWritesTheWholeLine)
+{
+  m_Gpr[RAX] = 0x10000047;
+  Decode({ 0x0F, 0x01, 0xFC });                              // clzero
+  ASSERT_EQ(1u, m_Insn.m_AccessCount);
+  ExpectAccess(0, 0x10000040, 64, kMemWrite);
+}

@@ -71,6 +71,8 @@ namespace CacheSim
       { 1, 0x16, 0x16, N | P66,      kSz8,      0 },                        // MOVHPS/PD (MOVLHPS: reg)
       { 1, 0x16, 0x16, F3,           kSzVec,    0 },                        // MOVSHDUP
       { 1, 0x17, 0x17, N | P66,      kSz8,      kSimdStore },
+      { 1, 0x19, 0x19, N | P66 | F3 | F2, kSzNone, 0 },                    // Hint NOP
+      { 1, 0x1C, 0x1F, N | P66 | F3 | F2, kSzNone, 0 },                    // Hint NOPs: CLDEMOTE, ENDBR64, RDSSP, NOP r/m
       { 1, 0x28, 0x28, N | P66,      kSzVec,    0 },                        // MOVAPS/PD load
       { 1, 0x29, 0x29, N | P66,      kSzVec,    kSimdStore },
       { 1, 0x2A, 0x2A, N | P66,      kSz8,      0 },                        // CVTPI2PS/PD (MMX source)
@@ -396,6 +398,32 @@ namespace CacheSim
       return false;
 
     const uint8_t opcode = code[pos++];
+
+    // 0F 01 with a register ModRM: system and wait instructions such as MONITORX, MWAITX, XGETBV,
+    // RDTSCP and SERIALIZE. udis86 does not know all of them. Only CLZERO accesses data.
+    if (!is_vex && map == 1 && opcode == 0x01 && pos < code_size && (code[pos] >> 6) == 3)
+    {
+      const uint8_t modrm = code[pos++];
+      out->m_AccessCount = 0;
+      out->m_Flags = 0;
+      out->m_Length = uint32_t(pos);
+      if (modrm == 0xFC)
+      {
+        // CLZERO writes zeros to the line that holds [RAX].
+        const uint64_t line = regs.m_Gpr[0] & ~uint64_t(63);
+        if (line == 0 || line > kMaxUserAddress)
+        {
+          out->m_Flags |= kDecodeBadAddress;
+          return true;
+        }
+        MemAccess& a = out->m_Accesses[out->m_AccessCount++];
+        a.m_Address = line;
+        a.m_Size = 64;
+        a.m_Kind = kMemWrite;
+      }
+      return true;
+    }
+
     const SimdEntry* entry = FindEntry(map, opcode, prefix_bit);
     if (!entry)
       return false;
