@@ -27,9 +27,9 @@ namespace CacheSimAnalysis
     uint64_t    m_Allocations = 0;     ///< Tracked allocations with this tag (allocation regions).
     uint64_t    m_AllocatedBytes = 0;  ///< Their total size, or the size of the module or stack.
     uint64_t    m_Pages = 0;           ///< Pages that this region owns most lines of.
-    uint64_t    m_Lines = 0;           ///< Touched lines.
-    uint64_t    m_TouchedBytes = 0;    ///< Bytes that any access touched.
-    uint64_t    m_Reads = 0;
+    uint64_t    m_Lines = 0;           ///< Lines with touched bytes of this region, and lines that it owns. A line can count for two regions.
+    uint64_t    m_TouchedBytes = 0;    ///< Bytes of this region that any access touched.
+    uint64_t    m_Reads = 0;           ///< Counters of the lines that this region owns: the region with the most touched bytes in the line.
     uint64_t    m_Writes = 0;
     uint64_t    m_MemoryFills = 0;
 
@@ -44,9 +44,9 @@ namespace CacheSimAnalysis
     uint64_t m_Size = 0;
     uint32_t m_Region = 0;
     uint32_t m_Flags = 0;
-    uint64_t m_Lines = 0;
+    uint64_t m_Lines = 0;           ///< Lines with touched bytes of this allocation.
     uint64_t m_TouchedBytes = 0;
-    uint64_t m_Reads = 0;
+    uint64_t m_Reads = 0;           ///< Counters of the lines that this allocation owns.
     uint64_t m_Writes = 0;
     uint64_t m_MemoryFills = 0;
   };
@@ -73,6 +73,10 @@ namespace CacheSimAnalysis
     const std::vector<AllocationView>& Allocations() const { return m_Allocations; }
     const std::vector<PageView>& Pages() const { return m_Pages; }
     uint64_t TouchedBytes() const { return m_TouchedBytes; }
+    /// Touched bytes that count for more than one region. The program freed a tracked block and
+    /// allocated a block with another tag at the same address: the page counters have no time,
+    /// so the bytes count for both tags.
+    uint64_t SharedBytes() const { return m_SharedBytes; }
 
   private:
     uint32_t RegionFor(const std::string& name, RegionKind kind);
@@ -82,6 +86,7 @@ namespace CacheSimAnalysis
     std::vector<AllocationView> m_Allocations;   ///< Sorted by address.
     std::vector<PageView>       m_Pages;         ///< Sorted by address.
     uint64_t                    m_TouchedBytes = 0;
+    uint64_t                    m_SharedBytes = 0;
   };
 
   /// Encodes bytes as base64 (for the compact page data in JSON).

@@ -321,6 +321,7 @@ namespace CacheSimAnalysis
       j.KeyString("memory_regions", "Owners of the touched memory: tracked allocations by tag (CacheSimTrackAlloc), module images, thread stacks, and untracked memory.");
       j.KeyString("touched_share", "Touched bytes / allocated bytes: how much of the owned memory the capture used at all.");
       j.KeyString("region_density", "Touched bytes / (touched lines * 64) over the whole capture: how much of each touched line was used.");
+      j.KeyString("shared_touched_bytes", "Touched bytes that count for more than one region: the program freed a tracked block and allocated a block with another tag at the same address during the capture.");
       j.EndObject();
     }
 
@@ -617,6 +618,7 @@ namespace CacheSimAnalysis
       j.BeginObject();
       j.KeyUInt("touched_pages", v.Pages().size());
       j.KeyUInt("touched_bytes", v.TouchedBytes());
+      j.KeyUInt("shared_touched_bytes", v.SharedBytes());
       j.Key("regions");
       j.BeginArray();
       for (const MemoryRegion& r : v.Regions())
@@ -748,8 +750,6 @@ namespace CacheSimAnalysis
       out.Blank();
     }
 
-    void LevelSummary(Out& out, const Model& m, Level level)
-    {
     /// Rare fill events of a level, or "" when none occurred.
     std::string FillEventsText(const FillCounters& f)
     {
@@ -764,6 +764,8 @@ namespace CacheSimAnalysis
       return text;
     }
 
+    void LevelSummary(Out& out, const Model& m, Level level)
+    {
       const FillCounters& f = m.Totals().m_Fill[level];
       const Distribution d = m.TotalUsedBytes(level).Summary();
       out.Heading(level == kLevelMemory ? "Data fetched from memory (memory fills, stack lines not included)" : "L1 data fills");
@@ -840,9 +842,9 @@ namespace CacheSimAnalysis
       { "wasted", SortKey::kWasted }, { "fills", SortKey::kFills }, { "util", SortKey::kUtilization },
       { "utilization", SortKey::kUtilization }, { "fetched", SortKey::kFetched }, { "instructions", SortKey::kInstructions },
       { "misses", SortKey::kMisses }, { "prefetch", SortKey::kUnusedPrefetches },
+      { "invalidated", SortKey::kInvalidated }, { "sharing", SortKey::kInvalidated },
     };
     for (const auto& n : kNames)
-      { "invalidated", SortKey::kInvalidated }, { "sharing", SortKey::kInvalidated },
     {
       if (text == n.first)
       {
@@ -864,9 +866,9 @@ namespace CacheSimAnalysis
     case SortKey::kInstructions:      return "instructions";
     case SortKey::kMisses:            return "misses";
     case SortKey::kUnusedPrefetches:  return "prefetch";
+    case SortKey::kInvalidated:       return "invalidated";
     }
     return "wasted";
-    case SortKey::kInvalidated:       return "invalidated";
   }
 
   std::string SourceLine(const std::string& file, uint32_t line)
@@ -914,9 +916,9 @@ namespace CacheSimAnalysis
       WriteFill(j, m.Totals().m_Fill[kLevelMemory], &m.TotalUsedBytes(kLevelMemory), true);
       j.Key("l1");
       WriteFill(j, m.Totals().m_Fill[kLevelL1], &m.TotalUsedBytes(kLevelL1), true);
+      WriteCallTotals(j, m);
       j.EndObject();
       j.KeyString("sort", SortKeyName(o.m_Sort));
-      WriteCallTotals(j, m);
       j.KeyString("level", LevelName(o.m_Level));
       j.Key("functions");
       j.BeginArray();
@@ -946,8 +948,6 @@ namespace CacheSimAnalysis
       out.Blank();
     }
 
-    if (m.Summary().m_HasCallData)
-    {
     if (const uint64_t lost = m.Totals().m_Fill[kLevelL1].m_Invalidated)
     {
       ReportOptions sharing = o;
@@ -976,6 +976,8 @@ namespace CacheSimAnalysis
       out.Blank();
     }
 
+    if (m.Summary().m_HasCallData)
+    {
       const SerializedCallInfo& ci = m.Summary().m_CallInfo;
       out.Heading("Calls (data lines that each call touched)");
       out.Line("Complete calls " + FormatCount(ci.m_Calls) + "   Partial " + FormatCount(ci.m_PartialCalls) + "   Call paths " + FormatCount(ci.m_Paths) +
@@ -1482,6 +1484,11 @@ namespace CacheSimAnalysis
                  FormatCount(r.m_Lines), FormatPercent(r.Density()), FormatCount(r.m_Reads), FormatCount(r.m_Writes), FormatCount(r.m_MemoryFills) });
     }
     out.TableOut(t);
+    if (v.SharedBytes())
+    {
+      out.Line("Address reuse: " + FormatBytes(v.SharedBytes()) + " of touched bytes count for more than one tag. The program freed tracked blocks");
+      out.Line("and allocated blocks with another tag at the same addresses. The capture has no time, so these bytes count for each tag.");
+    }
     out.Blank();
 
     std::vector<const AllocationView*> allocations;

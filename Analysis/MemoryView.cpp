@@ -156,6 +156,17 @@ namespace CacheSimAnalysis
       sorted[i] = &pages[i];
     std::sort(sorted.begin(), sorted.end(), [](const SerializedPage* a, const SerializedPage* b) { return a->m_Address < b->m_Address; });
 
+    // A sweep over the sorted allocations: `active` holds the allocations that overlap the
+    // current line. Allocations can overlap each other when the program reused an address.
+    size_t next_allocation = 0;
+    std::vector<uint32_t> active;
+    struct RegionBytes
+    {
+      uint32_t m_Region;
+      uint64_t m_Mask;
+    };
+    std::vector<RegionBytes> line_regions;
+
     m_Pages.reserve(page_count);
     for (const SerializedPage* page : sorted)
     {
@@ -178,43 +189,82 @@ namespace CacheSimAnalysis
         const uint64_t line = page->m_Address + uint64_t(i) * 64;
         m_TouchedBytes += PopCount64(mask);
 
-        // Allocations that overlap the line: the one with the most touched bytes owns the counters.
+        while (next_allocation < m_Allocations.size() && m_Allocations[next_allocation].m_Address < line + 64)
+          active.push_back(uint32_t(next_allocation++));
+        active.erase(std::remove_if(active.begin(), active.end(), [&](uint32_t a)
+        {
+          return m_Allocations[a].m_Address + m_Allocations[a].m_Size <= line;
+        }), active.end());
+
+        // The allocation with the most touched bytes owns the counters of the line. On a tie, an
+        // allocation that is still alive wins over a freed one.
         AllocationView* owner = nullptr;
         uint32_t owner_bytes = 0;
-        auto it = std::upper_bound(m_Allocations.begin(), m_Allocations.end(), line + 63,
-                                   [](uint64_t value, const AllocationView& a) { return value < a.m_Address; });
-        for (int back = 0; back < 4 && it != m_Allocations.begin(); ++back)
+        uint64_t covered = 0;
+        line_regions.clear();
+        for (uint32_t index : active)
         {
-          --it;
-          AllocationView& a = *it;
-          if (a.m_Address + a.m_Size <= line)
-            continue;
-          const uint32_t touched = PopCount64(mask & RangeMask(line, a.m_Address, a.m_Address + a.m_Size));
+          AllocationView& a = m_Allocations[index];
+          const uint64_t range = RangeMask(line, a.m_Address, a.m_Address + a.m_Size);
+          const uint32_t touched = PopCount64(mask & range);
+          covered |= range;
           a.m_TouchedBytes += touched;
-          m_Regions[a.m_Region].m_TouchedBytes += touched;
-          if (!owner || touched > owner_bytes)
+          if (touched)
+            ++a.m_Lines;
+          auto same = std::find_if(line_regions.begin(), line_regions.end(), [&](const RegionBytes& rb) { return rb.m_Region == a.m_Region; });
+          if (same == line_regions.end())
+            line_regions.push_back({ a.m_Region, range });
+          else
+            same->m_Mask |= range;
+          const bool alive = !(a.m_Flags & kAllocationFreed);
+          if (!owner || touched > owner_bytes || (touched == owner_bytes && alive && (owner->m_Flags & kAllocationFreed)))
           {
             owner = &a;
             owner_bytes = touched;
           }
         }
 
+        // Bytes of tracked allocations count once for each region, and once in the total.
+        uint64_t region_bytes = 0;
+        for (const RegionBytes& rb : line_regions)
+        {
+          const uint32_t bytes = PopCount64(mask & rb.m_Mask);
+          MemoryRegion& r = m_Regions[rb.m_Region];
+          r.m_TouchedBytes += bytes;
+          if (bytes)
+            ++r.m_Lines;
+          region_bytes += bytes;
+        }
+        m_SharedBytes += region_bytes - PopCount64(mask & covered);
+
+        // Touched bytes outside the tracked allocations belong to a module, a stack or untracked memory.
+        const uint32_t other_bytes = PopCount64(mask & ~covered);
+        uint32_t other = ~0u;
+        if (other_bytes || !owner)
+        {
+          other = other_owner(line);
+          m_Regions[other].m_TouchedBytes += other_bytes;
+          if (other_bytes)
+            ++m_Regions[other].m_Lines;
+        }
+
         uint32_t region;
-        if (owner)
+        if (owner && (owner_bytes >= other_bytes || other == ~0u))
         {
           region = owner->m_Region;
-          ++owner->m_Lines;
           owner->m_Reads += page->m_Reads[i];
           owner->m_Writes += page->m_Writes[i];
           owner->m_MemoryFills += page->m_MemoryFills[i];
+          if (!owner_bytes && !(mask & covered))
+            ++m_Regions[region].m_Lines;   // A line with accesses or fills, but no touched bytes.
         }
         else
         {
-          region = other_owner(line);
-          m_Regions[region].m_TouchedBytes += PopCount64(mask);
+          region = other;
+          if (!other_bytes)
+            ++m_Regions[region].m_Lines;
         }
         MemoryRegion& r = m_Regions[region];
-        ++r.m_Lines;
         r.m_Reads += page->m_Reads[i];
         r.m_Writes += page->m_Writes[i];
         r.m_MemoryFills += page->m_MemoryFills[i];

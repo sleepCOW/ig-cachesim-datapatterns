@@ -802,6 +802,9 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
       ["lines", "Lines"], ["density", "Density"], ["accesses", "Accesses"], ["memory_fills", "Mem fills"]];
     var h = "<h2>Touched memory by owner</h2><p class=\"muted\" style=\"margin-top:0\">" + fmtCount(M.touched_pages) + " pages of 4 KB touched, " + fmtBytes(M.touched_bytes) +
       " used. Owners: allocations tagged with <code>CacheSimTrackAlloc</code>, module images, thread stacks. Click an owner to show only its pages.</p>";
+    if (M.shared_touched_bytes)
+      h += "<div class=\"warn\">Address reuse: " + fmtBytes(M.shared_touched_bytes) + " of touched bytes count for more than one tag. The program freed tracked blocks " +
+        "and allocated blocks with another tag at the same addresses. The capture has no time, so these bytes count for each tag.</div>";
     h += "<div class=\"tablewrap\" style=\"max-height:340px\"><table id=\"mtable\"><thead><tr>" + cols.map(function (c) {
       return "<th class=\"" + (c[2] || "") + "\" data-key=\"" + c[0] + "\">" + c[1] + (mstate.sort === c[0] ? (mstate.desc ? " \u25be" : " \u25b4") : "") + "</th>";
     }).join("") + "</tr></thead><tbody>";
