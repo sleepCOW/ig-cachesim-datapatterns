@@ -1,0 +1,8 @@
+add_executable(RaylibSwarm RaylibSwarm.cpp SwarmCacheSim.cpp SwarmCacheSim.h)
+target_include_directories(RaylibSwarm PRIVATE "${CMAKE_SOURCE_DIR}")
+target_link_libraries(RaylibSwarm PRIVATE raylib)
+add_dependencies(RaylibSwarm CacheSim)
+if (UNIX)
+  target_link_libraries(RaylibSwarm PRIVATE dl pthread)
+endif ()
+set_target_properties(RaylibSwarm PROPERTIES FOLDER "Examples")

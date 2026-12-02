@@ -81,5 +81,16 @@ if (CACHESIM_BUILD_EXAMPLES)
         COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/Tools/golden_test.py"
           $<TARGET_FILE:LayoutPatterns> $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden" ${model})
     endforeach ()
+
+    # The swarm example exists only when CACHESIM_RAYLIB_DIR is set. Each layout gets its own work
+    # directory because the capture name comes from the program name and the model.
+    if (TARGET RaylibSwarm)
+      foreach (layout aos soa split)
+        add_test(NAME RaylibSwarm_${layout}
+          COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/Tools/golden_test.py"
+            $<TARGET_FILE:RaylibSwarm> $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden/swarm_${layout}" jaguar
+            --headless --layout ${layout} --frames 22 --capture-frame 20)
+      endforeach ()
+    endif ()
   endif ()
 endif ()
