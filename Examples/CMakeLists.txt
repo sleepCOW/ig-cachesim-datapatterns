@@ -28,6 +28,7 @@ add_subdirectory(ThreadedExample)
 
 add_subdirectory(Benchmark)
 add_subdirectory(LayoutPatterns)
+add_subdirectory(EdgeCases)
 
 # Examples with a window. Set CACHESIM_RAYLIB_DIR to a raylib source tree to build them.
 if (CACHESIM_RAYLIB_DIR AND EXISTS "${CACHESIM_RAYLIB_DIR}/CMakeLists.txt")

@@ -80,6 +80,9 @@ if (CACHESIM_BUILD_EXAMPLES)
       add_test(NAME LayoutPatterns_${model}
         COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/Tools/golden_test.py"
           $<TARGET_FILE:LayoutPatterns> $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden" ${model})
+      add_test(NAME EdgeCases_${model}
+        COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/Tools/golden_test.py"
+          $<TARGET_FILE:EdgeCases> $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden" ${model})
     endforeach ()
 
     # The swarm example exists only when CACHESIM_RAYLIB_DIR is set. Each layout gets its own work
