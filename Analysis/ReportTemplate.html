@@ -85,6 +85,10 @@ td.name .mod { color: var(--muted); font-size: 12px; margin-left: 6px; }
 .kv div:nth-child(odd) { color: var(--muted); }
 svg text { fill: var(--muted); font-size: 10px; }
 .empty { color: var(--muted); padding: 20px; text-align: center; }
+#memwrap { position: relative; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); overflow: auto; max-height: 640px; }
+#memcanvas { display: block; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.seq { width: 160px; height: 10px; border-radius: 5px; background: linear-gradient(90deg, #2c3e91, #2aa198, #f5c518, #e8553a); }
 dl.defs dt { font-weight: 600; margin-top: 10px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
 dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
 </style>
@@ -103,6 +107,7 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
     <button data-tab="functions">Functions</button>
     <button data-tab="calls">Per call</button>
     <button data-tab="tree">Call tree</button>
+    <button data-tab="memory">Memory</button>
     <button data-tab="defs">Definitions</button>
   </nav>
 </header>
@@ -147,6 +152,7 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
     <div id="flamewrap"><canvas id="flame"></canvas></div>
     <p class="muted">Width shows the selected metric with callees. Color shows the utilization of the fills of the node and its callees. Click a node to zoom in.</p>
   </section>
+  <section id="memory" hidden></section>
   <section id="defs" hidden></section>
 </main>
 <div class="tooltip" id="tooltip" hidden></div>
@@ -295,6 +301,14 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
     h += card("Unused prefetches", fmtCount(mem.unused_prefetches), "prefetched, never used");
     h += card("Instructions", fmtCount(cap.instructions), (cap.threads ? cap.threads.length : 0) + " threads");
     h += "</div>";
+    if (M) {
+      var topRegion = M.regions.slice().sort(function (a, b) { return (b.reads + b.writes) - (a.reads + a.writes); })[0];
+      h += "<h2>Memory</h2><div class=\"cards\">";
+      h += card("Touched pages", fmtCount(M.touched_pages), fmtBytes(M.touched_pages * 4096) + " of address space");
+      h += card("Touched bytes", fmtBytes(M.touched_bytes), "bytes that any access used");
+      h += card("Owners", fmtCount(M.regions.length), topRegion ? "busiest: " + esc(topRegion.name) : "");
+      h += "</div>";
+    }
     if (R.totals.calls) {
       var tc = R.totals.calls;
       h += "<h2>Calls</h2><div class=\"cards\">";
@@ -715,6 +729,167 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
     if (mq.addEventListener) mq.addEventListener("change", redraw); else if (mq.addListener) mq.addListener(redraw);
   }
 
+  // ---- Memory view ---------------------------------------------------------------------------------
+  var M = R.memory;
+  var regionColors = ["#4e79a7", "#f28e2b", "#59a14f", "#e15759", "#76b7b2", "#edc948", "#b07aa1", "#ff9da7", "#9c755f", "#bab0ac"];
+  function regionColor(i) { return regionColors[i % regionColors.length]; }
+  var mstate = { mode: "access", region: -1, sort: "accesses", desc: true, decoded: null };
+
+  function decodePages() {
+    if (mstate.decoded || !M || !M.pages) return;
+    mstate.decoded = M.pages.map(function (p) {
+      var raw = atob(p[3]), bytes = new Uint8Array(raw.length);
+      for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      return { addr: parseInt(p[0], 16), region: p[1], accesses: p[2], bytes: bytes };
+    });
+  }
+  function fromLevel(b) { return b ? Math.round(Math.pow(2, (b - 1) / 8)) : 0; }
+  function seqColor(t) {
+    var stops = [[0, [44, 62, 145]], [0.4, [42, 161, 152]], [0.75, [245, 197, 24]], [1, [232, 85, 58]]];
+    t = Math.max(0, Math.min(1, t));
+    for (var i = 0; i < stops.length - 1; i++) {
+      if (t <= stops[i + 1][0]) {
+        var a = stops[i], b = stops[i + 1], u = (t - a[0]) / (b[0] - a[0]);
+        return "rgb(" + [0, 1, 2].map(function (k) { return Math.round(a[1][k] + (b[1][k] - a[1][k]) * u); }).join(",") + ")";
+      }
+    }
+    return "rgb(232,85,58)";
+  }
+  function allocationAt(address) {
+    var list = M.allocations, best = null;
+    for (var i = 0; i < list.length; i++) {
+      var a = list[i], start = parseInt(a.address, 16);
+      if (address >= start && address < start + a.size) { best = a; break; }
+    }
+    return best;
+  }
+
+  function renderMemory() {
+    if (!M) {
+      $("memory").innerHTML = "<div class=\"empty\">This capture has no memory view. Captures from this version of CacheSim have it, unless CACHESIM_HEATMAP=0.</div>";
+      return;
+    }
+    var order = M.regions.map(function (r, i) { return i; });
+    var key = mstate.sort;
+    order.sort(function (a, b) {
+      var ra = M.regions[a], rb = M.regions[b];
+      var va = key === "accesses" ? ra.reads + ra.writes : key === "name" ? ra.name.toLowerCase() : ra[key];
+      var vb = key === "accesses" ? rb.reads + rb.writes : key === "name" ? rb.name.toLowerCase() : rb[key];
+      if (va < vb) return mstate.desc ? 1 : -1;
+      if (va > vb) return mstate.desc ? -1 : 1;
+      return 0;
+    });
+    var cols = [["name", "Owner", "l"], ["kind", "Kind", "l"], ["allocated_bytes", "Owned"], ["touched_bytes", "Touched"], ["touched_share", "Touched %"],
+      ["lines", "Lines"], ["density", "Density"], ["accesses", "Accesses"], ["memory_fills", "Mem fills"]];
+    var h = "<h2>Touched memory by owner</h2><p class=\"muted\" style=\"margin-top:0\">" + fmtCount(M.touched_pages) + " pages of 4 KB touched, " + fmtBytes(M.touched_bytes) +
+      " used. Owners: allocations tagged with <code>CacheSimTrackAlloc</code>, module images, thread stacks. Click an owner to show only its pages.</p>";
+    h += "<div class=\"tablewrap\" style=\"max-height:340px\"><table id=\"mtable\"><thead><tr>" + cols.map(function (c) {
+      return "<th class=\"" + (c[2] || "") + "\" data-key=\"" + c[0] + "\">" + c[1] + (mstate.sort === c[0] ? (mstate.desc ? " \u25be" : " \u25b4") : "") + "</th>";
+    }).join("") + "</tr></thead><tbody>";
+    order.forEach(function (i) {
+      var r = M.regions[i];
+      h += "<tr data-region=\"" + i + "\"" + (mstate.region === i ? " class=\"sel\"" : "") + "><td class=\"l name\"><span class=\"swatch\" style=\"background:" + regionColor(i) + "\"></span>" +
+        esc(r.name) + "</td><td class=\"l\">" + esc(r.kind) + "</td><td>" + (r.allocated_bytes ? fmtBytes(r.allocated_bytes) + (r.kind === "allocation" ? " in " + fmtCount(r.allocations) : "") : "-") +
+        "</td><td>" + fmtBytes(r.touched_bytes) + "</td><td>" + (r.allocated_bytes ? fmtPct(r.touched_share) : "-") + "</td><td>" + fmtCount(r.lines) + "</td><td>" +
+        utilCell(r.density, r.lines) + "</td><td>" + fmtCount(r.reads + r.writes) + "</td><td>" + fmtCount(r.memory_fills) + "</td></tr>";
+    });
+    h += "</tbody></table></div>";
+    h += "<h2>Heat map</h2><div class=\"row\"><label class=\"muted\">Color: <select id=\"mmode\" class=\"btn\">" +
+      "<option value=\"access\"" + (mstate.mode === "access" ? " selected" : "") + ">Accesses per line</option>" +
+      "<option value=\"used\"" + (mstate.mode === "used" ? " selected" : "") + ">Touched bytes per line</option>" +
+      "<option value=\"fills\"" + (mstate.mode === "fills" ? " selected" : "") + ">Memory fills per line</option></select></label>" +
+      (mstate.region >= 0 ? "<button class=\"btn\" id=\"mall\">Show all owners</button>" : "") +
+      "<div class=\"legend\" id=\"mlegend\"></div></div>";
+    h += "<div id=\"memwrap\"><canvas id=\"memcanvas\"></canvas></div><p class=\"muted\">One block = one 4 KB page, one cell = one 64-byte line, in address order. " +
+      "A wider gap marks a jump in the address space. The bar above each block shows its owner." +
+      (M.pages_in_report < M.touched_pages ? " The report has the " + fmtCount(M.pages_in_report) + " busiest pages." : "") + "</p>";
+    $("memory").innerHTML = h;
+
+    $("mtable").addEventListener("click", function (e) {
+      var th = e.target.closest("th");
+      if (th) {
+        var k = th.getAttribute("data-key");
+        if (mstate.sort === k) mstate.desc = !mstate.desc; else { mstate.sort = k; mstate.desc = k !== "name" && k !== "kind"; }
+        renderMemory();
+        return;
+      }
+      var tr = e.target.closest("tr[data-region]");
+      if (tr) { var i = +tr.getAttribute("data-region"); mstate.region = mstate.region === i ? -1 : i; renderMemory(); }
+    });
+    $("mmode").addEventListener("change", function () { mstate.mode = this.value; drawMemory(); });
+    if ($("mall")) $("mall").addEventListener("click", function () { mstate.region = -1; renderMemory(); });
+    drawMemory();
+  }
+
+  var mrects = [];
+  function drawMemory() {
+    decodePages();
+    var canvas = $("memcanvas"), wrap = $("memwrap");
+    if (!canvas) return;
+    var legend = $("mlegend");
+    legend.innerHTML = mstate.mode === "used" ? "<span>0 B</span><span class=\"ramp\"></span><span>64 B</span>" : "<span>few</span><span class=\"seq\"></span><span>many</span>";
+    var pages = (mstate.decoded || []).filter(function (p) { return mstate.region < 0 || p.region === mstate.region; });
+    var CELL = 3, BLOCK = CELL * 8, GAP = 3, JUMP = 12, BAR = 3;
+    var width = Math.max(300, wrap.clientWidth - 2);
+    var x = 4, y = 4, prev = -1, rowH = BLOCK + BAR + GAP;
+    mrects = [];
+    pages.forEach(function (p) {
+      var jump = prev >= 0 && p.addr !== prev + 4096;
+      if (jump) x += JUMP;
+      if (x + BLOCK > width - 4) { x = 4; y += rowH; }
+      mrects.push({ p: p, x: x, y: y });
+      x += BLOCK + GAP;
+      prev = p.addr;
+    });
+    var height = y + rowH + 4, dpr = window.devicePixelRatio || 1;
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+    canvas.style.width = width + "px";
+    canvas.style.height = height + "px";
+    var c = canvas.getContext("2d");
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, width, height);
+    var maxAccess = 1, maxFill = 1;
+    pages.forEach(function (p) {
+      for (var i = 0; i < 64; i++) { maxAccess = Math.max(maxAccess, p.bytes[i]); maxFill = Math.max(maxFill, p.bytes[128 + i]); }
+    });
+    var empty = cssVar("--code");
+    mrects.forEach(function (r) {
+      c.fillStyle = regionColor(r.p.region);
+      c.fillRect(r.x, r.y, BLOCK, BAR - 1);
+      for (var i = 0; i < 64; i++) {
+        var col;
+        if (mstate.mode === "used") col = r.p.bytes[64 + i] ? utilColor(r.p.bytes[64 + i] / 64) : empty;
+        else if (mstate.mode === "fills") col = r.p.bytes[128 + i] ? seqColor(r.p.bytes[128 + i] / maxFill) : empty;
+        else col = r.p.bytes[i] ? seqColor(r.p.bytes[i] / maxAccess) : empty;
+        c.fillStyle = col;
+        c.fillRect(r.x + (i % 8) * CELL, r.y + BAR + Math.floor(i / 8) * CELL, CELL - 0.5, CELL - 0.5);
+      }
+    });
+  }
+
+  document.addEventListener("mousemove", function (e) {
+    var canvas = $("memcanvas");
+    if (!canvas || $("memory").hidden || e.target !== canvas) return;
+    var box = canvas.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
+    var CELL = 3, BAR = 3, hitRect = null;
+    for (var k = 0; k < mrects.length; k++) {
+      var r = mrects[k];
+      if (x >= r.x && x < r.x + CELL * 8 && y >= r.y && y < r.y + BAR + CELL * 8) { hitRect = r; break; }
+    }
+    if (!hitRect) { hideTip(); return; }
+    var line = Math.min(63, Math.max(0, Math.floor((y - hitRect.y - BAR) / CELL) * 8 + Math.floor((x - hitRect.x) / CELL)));
+    var p = hitRect.p, address = p.addr + line * 64, alloc = allocationAt(address);
+    showTip("<b>Line 0x" + address.toString(16) + "</b><table>" +
+      "<tr><td>Owner</td><td>" + esc(M.regions[p.region] ? M.regions[p.region].name : "-") + "</td></tr>" +
+      (alloc ? "<tr><td>Allocation</td><td>" + esc(alloc.address) + ", " + fmtBytes(alloc.size) + " (offset " + (address - parseInt(alloc.address, 16)) + ")</td></tr>" : "") +
+      "<tr><td>Accesses</td><td>about " + fmtCount(fromLevel(p.bytes[line])) + "</td></tr>" +
+      "<tr><td>Touched bytes</td><td>" + p.bytes[64 + line] + " of 64</td></tr>" +
+      "<tr><td>Memory fills</td><td>about " + fmtCount(fromLevel(p.bytes[128 + line])) + "</td></tr>" +
+      "<tr><td>Page</td><td>0x" + p.addr.toString(16) + ", " + fmtCount(p.accesses) + " accesses</td></tr></table>", e.clientX, e.clientY);
+  });
+  window.addEventListener("resize", function () { if (!$("memory").hidden) drawMemory(); });
+
   // ---- Definitions ---------------------------------------------------------------------------------
   function renderDefs() {
     var h = "<h2>Definitions</h2><dl class=\"defs\">";
@@ -753,8 +928,9 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
   // ---- Tabs and theme ------------------------------------------------------------------------------
   function showTab(name) {
     Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function (b) { b.classList.toggle("active", b.getAttribute("data-tab") === name); });
-    ["overview", "functions", "calls", "tree", "defs"].forEach(function (id) { $(id).hidden = id !== name; });
+    ["overview", "functions", "calls", "tree", "memory", "defs"].forEach(function (id) { $(id).hidden = id !== name; });
     if (name === "tree") drawTree();
+    if (name === "memory") drawMemory();
     try { localStorage.setItem("cachesim-tab", name); } catch (e) { }
   }
   $("tabs").addEventListener("click", function (e) { var b = e.target.closest("button[data-tab]"); if (b) showTab(b.getAttribute("data-tab")); });
@@ -763,17 +939,19 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
     root.setAttribute("data-theme", dark ? "light" : "dark");
     try { localStorage.setItem("cachesim-theme", root.getAttribute("data-theme")); } catch (e) { }
     renderOverview(); renderFunctionTable(); if (fstate.selected >= 0) renderDetail(fstate.selected); if (!$("tree").hidden) drawTree();
+    if (!$("memory").hidden) drawMemory();
   });
   try { var th = localStorage.getItem("cachesim-theme"); if (th) document.documentElement.setAttribute("data-theme", th); } catch (e) { }
 
   renderOverview();
   renderFunctionTable();
   renderCallTable();
+  renderMemory();
   renderDefs();
   if (R.functions.length) renderDetail(0), fstate.selected = 0, renderFunctionTable();
   var startTab = "overview";
   try { startTab = localStorage.getItem("cachesim-tab") || "overview"; } catch (e) { }
-  showTab(["overview", "functions", "calls", "tree", "defs"].indexOf(startTab) >= 0 ? startTab : "overview");
+  showTab(["overview", "functions", "calls", "tree", "memory", "defs"].indexOf(startTab) >= 0 ? startTab : "overview");
 })();
 </script>
 </body>

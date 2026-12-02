@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <time.h>
 #include <map>
+#include <string>
 #include <unordered_map>
 #include <vector>
 #if !defined(_MSC_VER)
@@ -258,6 +259,52 @@ namespace CacheSim
     }
   }
 
+  // ---- Memory view: touched pages and tracked allocations ---------------------------------------
+
+  struct PageStats
+  {
+    PageStats() { memset(this, 0, sizeof *this); }
+
+    uint32_t m_Reads[64];
+    uint32_t m_Writes[64];
+    uint64_t m_UsedMask[64];
+    uint32_t m_MemoryFills[64];
+  };
+
+  /// CACHESIM_HEATMAP=0 turns the page counters off. They cost memory: about 1.3 KB per touched page.
+  static bool g_HeatmapEnabled = true;
+  /// Page number (address / 4096) to counters. Use it inside the global lock.
+  static GenericHashTable<uint64_t, PageStats> g_Pages;
+
+  enum { kPageCacheSize = 64 };
+  static uint64_t   g_PageCacheKeys[kPageCacheSize];
+  static PageStats* g_PageCacheValues[kPageCacheSize];
+
+  static PageStats* GetPage(uint64_t page)
+  {
+    const uint32_t slot = uint32_t(page) & (kPageCacheSize - 1);
+    if (g_PageCacheValues[slot] && g_PageCacheKeys[slot] == page)
+      return g_PageCacheValues[slot];
+    PageStats* stats = g_Pages.Insert(page);
+    g_PageCacheKeys[slot] = page;
+    g_PageCacheValues[slot] = stats;
+    return stats;
+  }
+
+  static void RecordPageAccess(uint64_t addr, uint32_t size, bool write)
+  {
+    ForEachLine(addr, size, [&](uint64_t line, uint64_t mask)
+    {
+      PageStats* page = GetPage(line >> 12);
+      const uint32_t index = uint32_t(line >> kLineShift) & 63;
+      if (write)
+        ++page->m_Writes[index];
+      else
+        ++page->m_Reads[index];
+      page->m_UsedMask[index] |= mask;
+    });
+  }
+
   /// Receives each residency that ends in the cache model and charges it to the node that
   /// caused the fill. The cache model calls it inside the global lock.
   class FillSink : public ResidencySink
@@ -280,6 +327,9 @@ namespace CacheSim
         ++totals.m_CodeFills;
         return;
       }
+
+      if (level == kFillMemory && g_HeatmapEnabled)
+        ++GetPage(e.m_LineAddress >> 12)->m_MemoryFills[uint32_t(e.m_LineAddress >> kLineShift) & 63];
 
       const uint32_t used = PopCount64(e.m_UsedMask);
       RipStats* node = reinterpret_cast<RipStats*>(e.m_FillTag);
@@ -426,6 +476,66 @@ namespace CacheSim
   static CallPathTable g_CallPaths;
   static bool g_CallPathsReady;
 
+  struct AllocRecord
+  {
+    uint64_t m_Size;
+    uint32_t m_Tag;
+    uint32_t m_Flags;
+  };
+
+  /// Protects the allocation data. The trap handler never takes it, so the lock order is g_Lock, then g_AllocLock.
+  static volatile int32_t g_AllocLock;
+
+  class AllocLockScope
+  {
+  public:
+    AllocLockScope()
+    {
+      while (AtomicCompareExchange(&g_AllocLock, 1, 0) == 1)
+        IG_ThreadYield();
+    }
+
+    ~AllocLockScope()
+    {
+      g_AllocLock = 0;
+    }
+  };
+
+  /// Live tracked allocations: address to record.
+  static GenericHashTable<uint64_t, AllocRecord> g_Allocations;
+  /// Allocations that the program freed during the capture.
+  static SerializedAllocation* g_FreedAllocations;
+  static uint32_t g_FreedCount;
+  static uint32_t g_FreedCapacity;
+
+  enum { kMaxTags = 4096, kTagTextSize = 64 };
+  static const char* g_TagPointers[kMaxTags];
+  static char        g_TagTexts[kMaxTags][kTagTextSize];
+  static uint32_t    g_TagCount = 1;   // Tag 0: no tag.
+
+  /// Tag ID of a tag string. Call inside the allocation lock.
+  static uint32_t FindTag(const char* tag)
+  {
+    if (!tag || !tag[0])
+      return 0;
+    for (uint32_t i = 1; i < g_TagCount; ++i)
+    {
+      if (g_TagPointers[i] == tag)
+        return i;
+    }
+    for (uint32_t i = 1; i < g_TagCount; ++i)
+    {
+      if (0 == strncmp(g_TagTexts[i], tag, kTagTextSize - 1))
+        return i;
+    }
+    if (g_TagCount == kMaxTags)
+      return 0;
+    const uint32_t id = g_TagCount++;
+    g_TagPointers[id] = tag;
+    snprintf(g_TagTexts[id], kTagTextSize, "%s", tag);
+    return id;
+  }
+
   /// Clears the per-capture counters. Call before tracing starts.
   static void ResetCaptureCounters()
   {
@@ -444,6 +554,14 @@ namespace CacheSim
     g_CallPaths.Init(os_allocator);
     g_CallPathsReady = true;
     g_Cache.Init(g_CachePreset, &g_FillSink);
+    g_Pages.FreeAll();
+    memset(g_PageCacheValues, 0, sizeof g_PageCacheValues);
+    {
+      AllocLockScope alloc_lock;
+      g_FreedCount = 0;
+      for (AllocRecord& record : g_Allocations.Values())
+        record.m_Flags = 0;
+    }
     g_CaptureStartTime = uint64_t(time(nullptr));
     g_CaptureStartClock = std::chrono::steady_clock::now();
   }
@@ -691,6 +809,9 @@ static void ProcessInstruction(int core_index, ud_t* ud, uint64_t rip, const uin
           ++g_DecoderStats.m_StackWrites;
       }
 
+      if (g_HeatmapEnabled)
+        RecordPageAccess(access.m_Address, access.m_Size, kind == kMemWrite);
+
       HitLevel level;
       CacheSim::AccessResult r = g_Cache.Access(core_index, access.m_Address, access.m_Size,
                                                 kind == kMemRead ? CacheSim::kRead : CacheSim::kWrite, ctx, &level);
@@ -792,9 +913,64 @@ const char* CacheSimGetLastCaptureFile(void)
   return CacheSim::g_LastCaptureFile;
 }
 
-/// Reads CACHESIM_MODEL and CACHESIM_OUTPUT. Called from CacheSimInit.
+#if defined(_MSC_VER)
+__declspec(dllexport)
+#endif
+void CacheSimTrackAlloc(const void* ptr, uint64_t size, const char* tag)
+{
+  using namespace CacheSim;
+  if (!ptr)
+    return;
+  AllocLockScope lock;
+  AllocRecord* record = g_Allocations.Insert(reinterpret_cast<uint64_t>(ptr));
+  record->m_Size = size;
+  record->m_Tag = FindTag(tag);
+  record->m_Flags = g_TraceEnabled ? kAllocationNew : 0;
+}
+
+#if defined(_MSC_VER)
+__declspec(dllexport)
+#endif
+void CacheSimTrackFree(const void* ptr)
+{
+  using namespace CacheSim;
+  if (!ptr)
+    return;
+  AllocLockScope lock;
+  const uint64_t address = reinterpret_cast<uint64_t>(ptr);
+  AllocRecord* record = g_Allocations.Find(address);
+  if (!record)
+    return;
+
+  // Keep the allocations that the capture saw: their pages can be in the memory view.
+  if (g_TraceEnabled)
+  {
+    if (g_FreedCount == g_FreedCapacity)
+    {
+      const uint32_t capacity = g_FreedCapacity ? g_FreedCapacity * 2 : 4096;
+      SerializedAllocation* grown = static_cast<SerializedAllocation*>(VirtualMemoryAlloc(capacity * sizeof(SerializedAllocation)));
+      if (g_FreedAllocations)
+      {
+        memcpy(grown, g_FreedAllocations, g_FreedCount * sizeof(SerializedAllocation));
+        VirtualMemoryFree(g_FreedAllocations, g_FreedCapacity * sizeof(SerializedAllocation));
+      }
+      g_FreedAllocations = grown;
+      g_FreedCapacity = capacity;
+    }
+    SerializedAllocation& freed = g_FreedAllocations[g_FreedCount++];
+    freed.m_Address = address;
+    freed.m_Size = record->m_Size;
+    freed.m_Tag = record->m_Tag;
+    freed.m_Flags = record->m_Flags | kAllocationFreed;
+  }
+  g_Allocations.Remove(address);
+}
+
+/// Reads CACHESIM_MODEL, CACHESIM_OUTPUT and CACHESIM_HEATMAP. Called from CacheSimInit.
 static void ReadEnvironmentOptions()
 {
+  if (const char* heatmap = getenv("CACHESIM_HEATMAP"))
+    CacheSim::g_HeatmapEnabled = 0 != strcmp(heatmap, "0");
   if (const char* model = getenv("CACHESIM_MODEL"))
   {
     if (!CacheSimSetCacheModel(model))
@@ -1300,6 +1476,63 @@ void CacheSimEndCapture(bool save)
     begin_section(kSectionCallInfo, sizeof(SerializedCallInfo), 1);
     welem(call_info);
 
+    if (g_HeatmapEnabled)
+    {
+      begin_section(kSectionPages, sizeof(SerializedPage), g_Pages.GetCount());
+      for (const uint64_t& page : g_Pages.Keys())
+      {
+        const PageStats* stats = g_Pages.Find(page);
+        SerializedPage out;
+        out.m_Address = page << 12;
+        memcpy(out.m_Reads, stats->m_Reads, sizeof out.m_Reads);
+        memcpy(out.m_Writes, stats->m_Writes, sizeof out.m_Writes);
+        memcpy(out.m_UsedMask, stats->m_UsedMask, sizeof out.m_UsedMask);
+        memcpy(out.m_MemoryFills, stats->m_MemoryFills, sizeof out.m_MemoryFills);
+        welem(out);
+      }
+
+      // Only the allocations on touched pages matter to the memory view.
+      auto touched = [](uint64_t address, uint64_t size) -> bool
+      {
+        const uint64_t first = address >> 12;
+        const uint64_t last = (address + (size ? size : 1) - 1) >> 12;
+        if (last - first > 16384)
+          return true;
+        for (uint64_t page = first; page <= last; ++page)
+        {
+          if (g_Pages.Find(page))
+            return true;
+        }
+        return false;
+      };
+
+      AllocLockScope alloc_lock;
+      std::vector<SerializedAllocation> allocations;
+      for (const uint64_t& address : g_Allocations.Keys())
+      {
+        const AllocRecord* record = g_Allocations.Find(address);
+        if (touched(address, record->m_Size))
+          allocations.push_back({ address, record->m_Size, record->m_Tag, record->m_Flags });
+      }
+      for (uint32_t i = 0; i < g_FreedCount; ++i)
+      {
+        if (touched(g_FreedAllocations[i].m_Address, g_FreedAllocations[i].m_Size))
+          allocations.push_back(g_FreedAllocations[i]);
+      }
+      begin_section(kSectionAllocations, sizeof(SerializedAllocation), allocations.size());
+      wdata(allocations.data(), allocations.size() * sizeof(SerializedAllocation));
+
+      std::string tags;
+      tags.push_back(0);
+      for (uint32_t i = 1; i < g_TagCount; ++i)
+      {
+        tags += g_TagTexts[i];
+        tags.push_back(0);
+      }
+      begin_section(kSectionAllocationTags, 1, tags.size());
+      wdata(tags.data(), tags.size());
+    }
+
     align();
     extension.m_Magic = kExtensionMagic;
     extension.m_SectionCount = section_count;
@@ -1320,6 +1553,8 @@ void CacheSimEndCapture(bool save)
 
   g_Stats.FreeAll();
   g_RipHistograms.FreeAll();
+  g_Pages.FreeAll();
+  memset(g_PageCacheValues, 0, sizeof g_PageCacheValues);
   g_CaptureAllocator.FreeAll();
   if (g_CallPathsReady)
   {

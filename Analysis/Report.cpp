@@ -298,6 +298,9 @@ namespace CacheSimAnalysis
       j.KeyString("self_density", "Density of the lines that the instructions of the function itself touched, without callees.");
       j.KeyString("partial_calls", "Calls that started before the capture or ended after it. They are not in the per-call statistics.");
       j.KeyString("unused_bytes", "Bytes in the lines that the calls touched but did not use, summed over the calls.");
+      j.KeyString("memory_regions", "Owners of the touched memory: tracked allocations by tag (CacheSimTrackAlloc), module images, thread stacks, and untracked memory.");
+      j.KeyString("touched_share", "Touched bytes / allocated bytes: how much of the owned memory the capture used at all.");
+      j.KeyString("region_density", "Touched bytes / (touched lines * 64) over the whole capture: how much of each touched line was used.");
       j.EndObject();
     }
 
@@ -555,6 +558,112 @@ namespace CacheSimAnalysis
       j.EndObject();
     }
 
+    std::string Hex(uint64_t v)
+    {
+      char text[32];
+      snprintf(text, sizeof text, "0x%llx", (unsigned long long)v);
+      return text;
+    }
+
+    void WriteRegion(JsonWriter& j, const MemoryRegion& r)
+    {
+      j.BeginObject();
+      j.KeyString("name", r.m_Name);
+      j.KeyString("kind", RegionKindName(r.m_Kind));
+      j.KeyUInt("allocations", r.m_Allocations);
+      j.KeyUInt("allocated_bytes", r.m_AllocatedBytes);
+      j.KeyUInt("pages", r.m_Pages);
+      j.KeyUInt("lines", r.m_Lines);
+      j.KeyUInt("touched_bytes", r.m_TouchedBytes);
+      j.KeyNumber("touched_share", r.m_AllocatedBytes ? double(r.m_TouchedBytes) / double(r.m_AllocatedBytes) : 0.0);
+      j.KeyNumber("density", r.Density());
+      j.KeyUInt("reads", r.m_Reads);
+      j.KeyUInt("writes", r.m_Writes);
+      j.KeyUInt("memory_fills", r.m_MemoryFills);
+      j.EndObject();
+    }
+
+    std::vector<uint32_t> SortedRegions(const MemoryView& v)
+    {
+      std::vector<uint32_t> order(v.Regions().size());
+      for (uint32_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+      std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return v.Regions()[a].Accesses() > v.Regions()[b].Accesses(); });
+      return order;
+    }
+
+    void WriteMemory(JsonWriter& j, const MemoryView& v, bool with_pages, size_t max_allocations)
+    {
+      j.BeginObject();
+      j.KeyUInt("touched_pages", v.Pages().size());
+      j.KeyUInt("touched_bytes", v.TouchedBytes());
+      j.Key("regions");
+      j.BeginArray();
+      for (const MemoryRegion& r : v.Regions())
+        WriteRegion(j, r);
+      j.EndArray();
+
+      std::vector<const AllocationView*> allocations;
+      for (const AllocationView& a : v.Allocations())
+        allocations.push_back(&a);
+      std::sort(allocations.begin(), allocations.end(), [](const AllocationView* a, const AllocationView* b)
+      {
+        return a->m_Reads + a->m_Writes > b->m_Reads + b->m_Writes;
+      });
+      j.Key("allocations");
+      j.BeginArray();
+      for (size_t i = 0; i < allocations.size() && i < max_allocations; ++i)
+      {
+        const AllocationView& a = *allocations[i];
+        j.BeginObject();
+        j.KeyString("address", Hex(a.m_Address));
+        j.KeyUInt("size", a.m_Size);
+        j.KeyUInt("region", a.m_Region);
+        j.KeyUInt("flags", a.m_Flags);
+        j.KeyUInt("lines", a.m_Lines);
+        j.KeyUInt("touched_bytes", a.m_TouchedBytes);
+        j.KeyUInt("reads", a.m_Reads);
+        j.KeyUInt("writes", a.m_Writes);
+        j.KeyUInt("memory_fills", a.m_MemoryFills);
+        j.EndObject();
+      }
+      j.EndArray();
+
+      if (with_pages)
+      {
+        // The busiest pages, in address order. Each page: 64 access levels, 64 touched-byte
+        // counts and 64 fill levels (one byte each, base64).
+        const size_t kMaxPages = 30000;
+        std::vector<const PageView*> pages;
+        for (const PageView& p : v.Pages())
+          pages.push_back(&p);
+        if (pages.size() > kMaxPages)
+        {
+          std::nth_element(pages.begin(), pages.begin() + kMaxPages, pages.end(), [](const PageView* a, const PageView* b) { return a->m_Accesses > b->m_Accesses; });
+          pages.resize(kMaxPages);
+          std::sort(pages.begin(), pages.end(), [](const PageView* a, const PageView* b) { return a->m_Address < b->m_Address; });
+        }
+        j.KeyUInt("pages_in_report", pages.size());
+        j.Key("pages");
+        j.BeginArray();
+        for (const PageView* p : pages)
+        {
+          uint8_t bytes[192];
+          memcpy(bytes, p->m_AccessLevel, 64);
+          memcpy(bytes + 64, p->m_UsedBytes, 64);
+          memcpy(bytes + 128, p->m_FillLevel, 64);
+          j.BeginArray();
+          j.String(Hex(p->m_Address));
+          j.UInt(p->m_Region);
+          j.UInt(p->m_Accesses);
+          j.String(Base64(bytes, sizeof bytes));
+          j.EndArray();
+        }
+        j.EndArray();
+      }
+      j.EndObject();
+    }
+
     // ---- Text pieces -----------------------------------------------------------------------------
 
     struct Out
@@ -752,7 +861,7 @@ namespace CacheSimAnalysis
     return ranked;
   }
 
-  std::string ReportSummary(const Model& m, const ReportOptions& o)
+  std::string ReportSummary(const Model& m, const ReportOptions& o, const MemoryView* memory)
   {
     if (o.m_Format == OutputFormat::kJson)
     {
@@ -806,6 +915,15 @@ namespace CacheSimAnalysis
       out.Line("Complete calls " + FormatCount(ci.m_Calls) + "   Partial " + FormatCount(ci.m_PartialCalls) + "   Call paths " + FormatCount(ci.m_Paths) +
                "   Max depth " + std::to_string(ci.m_MaxDepth) + "   Return mismatches " + FormatCount(ci.m_Mismatches));
       out.Line("Per-call view: CacheSimReport <capture> calls");
+      out.Blank();
+    }
+
+    if (memory && memory->HasData())
+    {
+      out.Heading("Memory view");
+      out.Line(FormatCount(memory->Pages().size()) + " pages touched, " + FormatBytes(memory->TouchedBytes()) + " of them used, " +
+               FormatCount(memory->Allocations().size()) + " tracked allocations on these pages");
+      out.Line("By owner: CacheSimReport <capture> memory");
       out.Blank();
     }
 
@@ -1248,7 +1366,89 @@ namespace CacheSimAnalysis
     return out.m_Text;
   }
 
-  void WriteReportJson(JsonWriter& j, const Model& m, const ReportOptions& o, bool for_html)
+  std::string ReportMemory(const Model& m, const MemoryView& v, const ReportOptions& o)
+  {
+    if (o.m_Format == OutputFormat::kJson)
+    {
+      JsonWriter j;
+      j.BeginObject();
+      j.KeyString("schema", "cachesim-report/1");
+      j.KeyString("view", "memory");
+      j.KeyString("capture", m.Summary().m_Path);
+      j.KeyBool("has_memory_data", v.HasData());
+      if (v.HasData())
+      {
+        j.Key("memory");
+        WriteMemory(j, v, false, o.m_Limit);
+      }
+      j.EndObject();
+      return j.Text() + "\n";
+    }
+
+    Out out{ o, std::string() };
+    if (!v.HasData())
+    {
+      out.Line("This capture has no memory view. Captures from this version of CacheSim have it, unless CACHESIM_HEATMAP=0.");
+      return out.m_Text;
+    }
+
+    out.Heading("Memory view: " + FormatCount(v.Pages().size()) + " pages touched, " + FormatCount(v.Allocations().size()) + " tracked allocations on them");
+    Table t;
+    t.AddColumn("Owner", Table::kLeft, 48);
+    t.AddColumn("Kind", Table::kLeft);
+    t.AddColumn("Owned", Table::kRight);
+    t.AddColumn("Touched", Table::kRight);
+    t.AddColumn("Touched %", Table::kRight);
+    t.AddColumn("Lines", Table::kRight);
+    t.AddColumn("Density", Table::kRight);
+    t.AddColumn("Reads", Table::kRight);
+    t.AddColumn("Writes", Table::kRight);
+    t.AddColumn("Mem fills", Table::kRight);
+    for (uint32_t i : SortedRegions(v))
+    {
+      const MemoryRegion& r = v.Regions()[i];
+      std::string owned = r.m_AllocatedBytes ? FormatBytes(r.m_AllocatedBytes) : std::string("-");
+      if (r.m_Kind == RegionKind::kAllocation)
+        owned += " in " + FormatCount(r.m_Allocations);
+      t.AddRow({ r.m_Name, RegionKindName(r.m_Kind), owned, FormatBytes(r.m_TouchedBytes),
+                 r.m_AllocatedBytes ? FormatPercent(double(r.m_TouchedBytes) / double(r.m_AllocatedBytes)) : std::string("-"),
+                 FormatCount(r.m_Lines), FormatPercent(r.Density()), FormatCount(r.m_Reads), FormatCount(r.m_Writes), FormatCount(r.m_MemoryFills) });
+    }
+    out.TableOut(t);
+    out.Blank();
+
+    std::vector<const AllocationView*> allocations;
+    for (const AllocationView& a : v.Allocations())
+      allocations.push_back(&a);
+    std::sort(allocations.begin(), allocations.end(), [](const AllocationView* a, const AllocationView* b)
+    {
+      return a->m_Reads + a->m_Writes > b->m_Reads + b->m_Writes;
+    });
+    Table at;
+    at.AddColumn("Address", Table::kLeft);
+    at.AddColumn("Size", Table::kRight);
+    at.AddColumn("Tag", Table::kLeft, 40);
+    at.AddColumn("Lines", Table::kRight);
+    at.AddColumn("Touched", Table::kRight);
+    at.AddColumn("Density", Table::kRight);
+    at.AddColumn("Accesses", Table::kRight);
+    at.AddColumn("Mem fills", Table::kRight);
+    for (size_t i = 0; i < allocations.size() && i < o.m_Limit; ++i)
+    {
+      const AllocationView& a = *allocations[i];
+      at.AddRow({ Hex(a.m_Address), FormatBytes(a.m_Size), v.Regions()[a.m_Region].m_Name, FormatCount(a.m_Lines), FormatBytes(a.m_TouchedBytes),
+                  a.m_Lines ? FormatPercent(double(a.m_TouchedBytes) / double(a.m_Lines * 64)) : std::string("-"),
+                  FormatCount(a.m_Reads + a.m_Writes), FormatCount(a.m_MemoryFills) });
+    }
+    out.Heading("Tracked allocations by accesses");
+    out.TableOut(at);
+    out.Blank();
+    out.Code("Owned = allocated bytes (allocations), image size (modules) or stack size. Touched = bytes that any access used.\n"
+             "Density = touched bytes / (touched lines * 64) over the whole capture. Mem fills = lines fetched from memory.\n");
+    return out.m_Text;
+  }
+
+  void WriteReportJson(JsonWriter& j, const Model& m, const MemoryView* memory, const ReportOptions& o, bool for_html)
   {
     j.BeginObject();
     j.KeyString("schema", "cachesim-report/1");
@@ -1309,6 +1509,11 @@ namespace CacheSimAnalysis
     tree_options.m_TreeDepth = 40;
     j.Key("tree");
     WriteTreeNode(j, m, 0, tree_options, std::max<uint64_t>(uint64_t(double(total) * (for_html ? 0.001 : 0.005)), 1), 0);
+    if (memory && memory->HasData())
+    {
+      j.Key("memory");
+      WriteMemory(j, *memory, for_html, for_html ? 5000 : 1000);
+    }
     j.EndObject();
   }
 }

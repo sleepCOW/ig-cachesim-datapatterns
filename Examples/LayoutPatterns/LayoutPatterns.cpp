@@ -356,6 +356,23 @@ int main(int argc, char* argv[])
   Data data;
   Prepare(data);
 
+  // Tags for the memory view of the reports. A real program calls this from its allocator.
+  auto track = [&](const auto& v, const char* tag) { cachesim.TrackAlloc(v.data(), v.size() * sizeof(v[0]), tag); };
+  track(data.m_Particles, "Particles (AoS)");
+  track(data.m_ParticlesForPosition, "Particles (AoS, position pass)");
+  track(data.m_Life, "Life (SoA)");
+  track(data.m_Hot, "Hot particle data");
+  track(data.m_Nodes, "List nodes");
+  track(data.m_Table, "Random table");
+  track(data.m_StrideBytes, "Stride bytes");
+  track(data.m_Entities, "Entities");
+  track(data.m_CopySource, "Copy source");
+  track(data.m_CopyDest, "Copy destination");
+  track(data.m_PrefetchData, "Prefetch data");
+  track(data.m_PrefetchTarget, "Prefetch target");
+  track(data.m_Padded, "Padded structs");
+  track(data.m_Packed, "Packed structs");
+
   cachesim.SetThreadCoreMapping(cachesim.GetCurrentThreadId(), 0);
   cachesim.Start();
 

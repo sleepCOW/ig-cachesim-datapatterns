@@ -5,6 +5,8 @@ set(ANALYSIS_SOURCES
   Format.h
   HtmlReport.cpp
   Json.h
+  MemoryView.cpp
+  MemoryView.h
   Model.cpp
   Model.h
   Report.cpp

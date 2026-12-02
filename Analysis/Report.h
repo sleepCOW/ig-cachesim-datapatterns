@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Analysis/Json.h"
+#include "Analysis/MemoryView.h"
 #include "Analysis/Model.h"
 
 #include <string>
@@ -54,12 +55,13 @@ namespace CacheSimAnalysis
     bool         m_ShowSource = true;    ///< Print source text when the file exists.
   };
 
-  std::string ReportSummary(const Model& model, const ReportOptions& options);
+  std::string ReportSummary(const Model& model, const ReportOptions& options, const MemoryView* memory = nullptr);
   std::string ReportTop(const Model& model, const ReportOptions& options);
   std::string ReportFunction(const Model& model, uint32_t function, const ReportOptions& options);
   std::string ReportTree(const Model& model, const ReportOptions& options);
   std::string ReportLines(const Model& model, uint32_t function, const ReportOptions& options);
   std::string ReportCalls(const Model& model, const ReportOptions& options);
+  std::string ReportMemory(const Model& model, const MemoryView& memory, const ReportOptions& options);
 
   /// Functions with complete calls, sorted by options.m_CallSort.
   std::vector<uint32_t> RankFunctionsByCalls(const Model& model, const ReportOptions& options);
@@ -68,10 +70,11 @@ namespace CacheSimAnalysis
   std::vector<uint32_t> RankFunctions(const Model& model, const ReportOptions& options);
 
   /// The complete report as one JSON document ("cachesim-report/1").
-  void WriteReportJson(JsonWriter& json, const Model& model, const ReportOptions& options, bool for_html);
+  /// `memory` can be null. For HTML the memory part also has the compact page data of the heat map.
+  void WriteReportJson(JsonWriter& json, const Model& model, const MemoryView* memory, const ReportOptions& options, bool for_html);
 
   /// Self-contained HTML page with the JSON report embedded.
-  std::string ReportHtml(const Model& model, const ReportOptions& options);
+  std::string ReportHtml(const Model& model, const MemoryView* memory, const ReportOptions& options);
 
   /// Text of one source line, or "" when the file is not readable.
   std::string SourceLine(const std::string& file, uint32_t line);

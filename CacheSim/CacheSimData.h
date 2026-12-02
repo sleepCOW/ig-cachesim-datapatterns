@@ -94,6 +94,15 @@ namespace CacheSim
     kSectionCallFunctions       = 6,   ///< SerializedCallFunction for each function with calls.
     kSectionCallPaths           = 7,   ///< SerializedCallPath for each function on each call path.
     kSectionCallInfo            = 8,   ///< One SerializedCallInfo.
+    kSectionAllocations         = 9,   ///< SerializedAllocation for each tracked allocation on a touched page.
+    kSectionAllocationTags      = 10,  ///< Tag names: zero-terminated UTF-8 strings in tag ID order. ID 0 is "".
+    kSectionPages               = 11,  ///< SerializedPage for each touched 4 KB page.
+  };
+
+  enum AllocationFlags : uint32_t
+  {
+    kAllocationNew   = 1,   ///< Allocated during the capture.
+    kAllocationFreed = 2,   ///< Freed during the capture.
   };
 
   struct SerializedExtensionHeader
@@ -247,6 +256,26 @@ namespace CacheSim
     uint64_t m_Reserved[9];
   };
   static_assert(sizeof(SerializedCallInfo) == 128, "bump version if you're changing this");
+
+  struct SerializedAllocation
+  {
+    uint64_t m_Address;
+    uint64_t m_Size;
+    uint32_t m_Tag;
+    uint32_t m_Flags;                 ///< AllocationFlags
+  };
+  static_assert(sizeof(SerializedAllocation) == 24, "bump version if you're changing this");
+
+  /// Data accesses to one 4 KB page during the capture, by line. Stack accesses are included.
+  struct SerializedPage
+  {
+    uint64_t m_Address;               ///< Multiple of 4096.
+    uint32_t m_Reads[64];
+    uint32_t m_Writes[64];
+    uint64_t m_UsedMask[64];          ///< Bytes of each line that any access touched.
+    uint32_t m_MemoryFills[64];       ///< Fills of each line from memory (data, stack included).
+  };
+  static_assert(sizeof(SerializedPage) == 1288, "bump version if you're changing this");
 
   template <typename T>
   const T* serializedOffset(const void* base, uint32_t offset)

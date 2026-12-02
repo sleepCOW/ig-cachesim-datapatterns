@@ -34,6 +34,7 @@ namespace
     "  lines <name>         Annotated source of one function.\n"
     "  tree                 Call tree with inclusive fill statistics.\n"
     "  calls                Per-call data density: lines that each call touched and the used share.\n"
+    "  memory               Touched memory by owner: allocation tags, modules, stacks.\n"
     "  export               Write full reports: --html <file>, --json <file>, --md <file>.\n"
     "  resolve              Resolve symbols and store them in the capture.\n"
     "\n"
@@ -289,10 +290,13 @@ int main(int argc, char** argv)
     return 1;
   }
 
+  MemoryView memory;
+  memory.Build(file);
+
   std::string output;
   if (a.m_Command == "summary")
   {
-    output = ReportSummary(model, a.m_Report);
+    output = ReportSummary(model, a.m_Report, &memory);
   }
   else if (a.m_Command == "top")
   {
@@ -313,6 +317,10 @@ int main(int argc, char** argv)
   {
     output = ReportCalls(model, a.m_Report);
   }
+  else if (a.m_Command == "memory")
+  {
+    output = ReportMemory(model, memory, a.m_Report);
+  }
   else if (a.m_Command == "export")
   {
     if (a.m_Html.empty() && a.m_Json.empty() && a.m_Markdown.empty())
@@ -324,24 +332,25 @@ int main(int argc, char** argv)
     if (!a.m_Json.empty())
     {
       JsonWriter json;
-      WriteReportJson(json, model, a.m_Report, false);
+      WriteReportJson(json, model, &memory, a.m_Report, false);
       rc |= WriteText(a.m_Json, json.Text() + "\n") ? 0 : 1;
       fprintf(stderr, "Wrote %s\n", a.m_Json.c_str());
     }
     if (!a.m_Html.empty())
     {
-      rc |= WriteText(a.m_Html, ReportHtml(model, a.m_Report)) ? 0 : 1;
+      rc |= WriteText(a.m_Html, ReportHtml(model, &memory, a.m_Report)) ? 0 : 1;
       fprintf(stderr, "Wrote %s\n", a.m_Html.c_str());
     }
     if (!a.m_Markdown.empty())
     {
       ReportOptions md = a.m_Report;
       md.m_Format = OutputFormat::kMarkdown;
-      std::string text = ReportSummary(model, md) + "\n" + ReportTop(model, md) + "\n";
+      std::string text = ReportSummary(model, md, &memory) + "\n" + ReportTop(model, md) + "\n";
       const std::vector<uint32_t> ranked = RankFunctions(model, md);
       for (size_t i = 0; i < ranked.size() && i < 10; ++i)
         text += ReportFunction(model, ranked[i], md) + "\n";
       text += ReportCalls(model, md) + "\n";
+      text += ReportMemory(model, memory, md) + "\n";
       text += ReportTree(model, md);
       rc |= WriteText(a.m_Markdown, text) ? 0 : 1;
       fprintf(stderr, "Wrote %s\n", a.m_Markdown.c_str());
