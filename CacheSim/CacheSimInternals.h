@@ -171,7 +171,7 @@ namespace CacheSim
       m_OtherModule = other_module;
     }
 
-    IG_CACHESIM_API AccessResult Access(int core_index, uintptr_t addr, AccessMode mode);
+    AccessResult Access(int core_index, uintptr_t addr, AccessMode mode);
   };
 
   class JaguarCacheSim
@@ -186,7 +186,7 @@ namespace CacheSim
       m_Modules[1].Init(&m_Modules[0]);
     }
 
-    IG_CACHESIM_API AccessResult Access(int core_index, uintptr_t addr, size_t size, AccessMode mode);
+    AccessResult Access(int core_index, uintptr_t addr, size_t size, AccessMode mode);
   };
 
 }

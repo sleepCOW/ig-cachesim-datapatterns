@@ -12,6 +12,7 @@
 #include "CacheSimData.h"
 #include "GenericHashTable.h"
 #include "Md5.h"
+#include "AccessDecoder.h"
 
 extern "C"
 {
@@ -161,6 +162,61 @@ namespace CacheSim
     uint32_t    m_ReserveCount;
   } g_StackData;
 
+  /// Shows how much of the instruction stream the decoder understood during one capture.
+  struct DecoderStats
+  {
+    uint64_t m_Instructions;
+    uint64_t m_InvalidInstructions;   ///< Unknown to the decoder: their memory accesses are lost.
+    uint64_t m_UnknownSizeOperands;   ///< Memory operands without a size: not simulated.
+    uint64_t m_BadAddresses;          ///< Zero or kernel addresses: not simulated.
+    uint64_t m_TooManyAccesses;
+    uint64_t m_Reads;
+    uint64_t m_Writes;
+    uint64_t m_Prefetches;
+  };
+
+  static DecoderStats g_DecoderStats;
+
+  /// The first distinct instructions that the decoder does not know, with their bytes.
+  struct InvalidInstruction
+  {
+    uint64_t m_Rip;
+    uint64_t m_Count;
+    uint8_t  m_Bytes[16];
+  };
+
+  enum { kMaxInvalidInstructions = 32 };
+  static InvalidInstruction g_InvalidInstructions[kMaxInvalidInstructions];
+  static uint32_t g_InvalidInstructionCount;
+
+  static void RecordInvalidInstruction(uint64_t rip)
+  {
+    for (uint32_t i = 0; i < g_InvalidInstructionCount; ++i)
+    {
+      if (g_InvalidInstructions[i].m_Rip == rip)
+      {
+        ++g_InvalidInstructions[i].m_Count;
+        return;
+      }
+    }
+
+    if (g_InvalidInstructionCount < kMaxInvalidInstructions)
+    {
+      InvalidInstruction& entry = g_InvalidInstructions[g_InvalidInstructionCount++];
+      entry.m_Rip = rip;
+      entry.m_Count = 1;
+      memcpy(entry.m_Bytes, (const void*)rip, sizeof entry.m_Bytes);
+    }
+  }
+
+  /// Clears the per-capture counters. Call before tracing starts.
+  static void ResetCaptureCounters()
+  {
+    memset(&g_DecoderStats, 0, sizeof g_DecoderStats);
+    memset(g_InvalidInstructions, 0, sizeof g_InvalidInstructions);
+    g_InvalidInstructionCount = 0;
+  }
+
   RipStats* GetRipNode(uintptr_t pc, uint32_t stack_offset)
   {
     return g_Stats.Insert(RipKey(pc, stack_offset));
@@ -206,144 +262,8 @@ namespace CacheSim
   }
 }
 
-static intptr_t ReadReg(ud_type_t reg, const CONTEXT* ctx)
-{
-  switch (reg)
-  {
-  case  UD_R_AL:  return (int8_t)(ctx->Rax);
-  case  UD_R_AH:  return (int8_t)(ctx->Rax >> 8);
-  case  UD_R_AX:  return (int16_t)(ctx->Rax);
-  case UD_R_EAX:  return (int32_t)(ctx->Rax);
-  case UD_R_RAX:  return          (ctx->Rax);
-
-  case  UD_R_BL:  return (int8_t)(ctx->Rbx);
-  case  UD_R_BH:  return (int8_t)(ctx->Rbx >> 8);
-  case  UD_R_BX:  return (int16_t)(ctx->Rbx);
-  case UD_R_EBX:  return (int32_t)(ctx->Rbx);
-  case UD_R_RBX:  return          (ctx->Rbx);
-
-  case  UD_R_CL:  return (int8_t)(ctx->Rcx);
-  case  UD_R_CH:  return (int8_t)(ctx->Rcx >> 8);
-  case  UD_R_CX:  return (int16_t)(ctx->Rcx);
-  case UD_R_ECX:  return (int32_t)(ctx->Rcx);
-  case UD_R_RCX:  return          (ctx->Rcx);
-
-  case  UD_R_DL:  return (int8_t)(ctx->Rdx);
-  case  UD_R_DH:  return (int8_t)(ctx->Rdx >> 8);
-  case  UD_R_DX:  return (int16_t)(ctx->Rdx);
-  case UD_R_EDX:  return (int32_t)(ctx->Rdx);
-  case UD_R_RDX:  return          (ctx->Rdx);
-
-  case UD_R_SIL:  return (int8_t)(ctx->Rsi);
-  case UD_R_SI:   return (int16_t)(ctx->Rsi);
-  case UD_R_ESI:  return (int32_t)(ctx->Rsi);
-  case UD_R_RSI:  return          (ctx->Rsi);
-
-  case UD_R_DIL:  return (int8_t)(ctx->Rdi);
-  case UD_R_DI:   return (int16_t)(ctx->Rdi);
-  case UD_R_EDI:  return (int32_t)(ctx->Rdi);
-  case UD_R_RDI:  return          (ctx->Rdi);
-
-  case UD_R_BPL:  return (int8_t)(ctx->Rbp);
-  case UD_R_BP:   return (int16_t)(ctx->Rbp);
-  case UD_R_EBP:  return (int32_t)(ctx->Rbp);
-  case UD_R_RBP:  return          (ctx->Rbp);
-
-  case UD_R_SPL:  return (int8_t)(ctx->Rsp);
-  case UD_R_SP:   return (int16_t)(ctx->Rsp);
-  case UD_R_ESP:  return (int32_t)(ctx->Rsp);
-  case UD_R_RSP:  return          (ctx->Rsp);
-
-  case UD_R_R8B:  return (int8_t)(ctx->R8);
-  case UD_R_R8W:  return (int16_t)(ctx->R8);
-  case UD_R_R8D:  return (int32_t)(ctx->R8);
-  case UD_R_R8:   return          (ctx->R8);
-
-  case UD_R_R9B:  return (int8_t)(ctx->R9);
-  case UD_R_R9W:  return (int16_t)(ctx->R9);
-  case UD_R_R9D:  return (int32_t)(ctx->R9);
-  case UD_R_R9:   return          (ctx->R9);
-
-  case UD_R_R10B: return (int8_t)(ctx->R10);
-  case UD_R_R10W: return (int16_t)(ctx->R10);
-  case UD_R_R10D: return (int32_t)(ctx->R10);
-  case UD_R_R10:  return          (ctx->R10);
-
-  case UD_R_R11B: return (int8_t)(ctx->R11);
-  case UD_R_R11W: return (int16_t)(ctx->R11);
-  case UD_R_R11D: return (int32_t)(ctx->R11);
-  case UD_R_R11:  return          (ctx->R11);
-
-  case UD_R_R12B: return (int8_t)(ctx->R12);
-  case UD_R_R12W: return (int16_t)(ctx->R12);
-  case UD_R_R12D: return (int32_t)(ctx->R12);
-  case UD_R_R12:  return          (ctx->R12);
-
-  case UD_R_R13B: return (int8_t)(ctx->R13);
-  case UD_R_R13W: return (int16_t)(ctx->R13);
-  case UD_R_R13D: return (int32_t)(ctx->R13);
-  case UD_R_R13:  return          (ctx->R13);
-
-  case UD_R_R14B: return (int8_t)(ctx->R14);
-  case UD_R_R14W: return (int16_t)(ctx->R14);
-  case UD_R_R14D: return (int32_t)(ctx->R14);
-  case UD_R_R14:  return          (ctx->R14);
-
-  case UD_R_R15B: return (int8_t)(ctx->R15);
-  case UD_R_R15W: return (int16_t)(ctx->R15);
-  case UD_R_R15D: return (int32_t)(ctx->R15);
-  case UD_R_R15:  return          (ctx->R15);
-
-
-  case UD_R_RIP:  return          (ctx->Rip);
-  }
-
-  DebugBreak();
-  return 0;
-}
-
-static uintptr_t AdjustFsSegment(uintptr_t address);
-static uintptr_t AdjustGsSegment(uintptr_t address);
-
-static uintptr_t ComputeEa(const ud_t* ud, int operand_index, const CONTEXT* ctx)
-{
-  uintptr_t addr = 0;
-  const ud_operand_t& op = ud->operand[operand_index];
-
-  switch (op.offset)
-  {
-  case 8:  addr += op.lval.sbyte; break;
-  case 16: addr += op.lval.sword; break;
-  case 32: addr += op.lval.sdword; break;
-  case 64: addr += op.lval.sqword; break;
-  }
-
-  if (op.base != UD_NONE)
-  {
-    addr += ReadReg(op.base, ctx);
-  }
-
-  if (op.index != UD_NONE)
-  {
-    intptr_t regval = ReadReg(op.index, ctx);
-    if (UD_NONE != op.scale)
-      addr += regval * op.scale;
-    else
-      addr += regval;
-  }
-
-  switch (ud->pfx_seg)
-  {
-  case UD_R_FS:
-    addr = AdjustFsSegment(addr);
-    break;
-  case UD_R_GS:
-    addr = AdjustGsSegment(addr);
-    break;
-  }
-
-  return addr;
-}
+/// Returns the FS or GS base of the calling thread. Platform specific.
+static uint64_t ReadSegmentBase(CacheSim::SegmentBase segment);
 
 static void InvalidateStack()
 {
@@ -351,165 +271,34 @@ static void InvalidateStack()
   s_ThreadState.m_StackIndex = ~0u;
 }
 
-static void GenerateMemoryAccesses(int core_index, const ud_t* ud, uint64_t rip, int ilen, const CONTEXT* ctx)
+/// Simulates one instruction. `gpr` holds the 16 general purpose registers in hardware order
+/// (RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8 ... R15) before the instruction executes.
+static void ProcessInstruction(int core_index, ud_t* ud, uint64_t rip, const uint64_t* gpr)
 {
   using namespace CacheSim;
-  int read_count = 0;
-  int write_count = 0;
 
-  struct MemOp { uintptr_t ea; size_t sz; };
-  MemOp prefetch_op = { 0, 0 };
-  MemOp reads[4];
-  MemOp writes[4];
+  RegisterView regs;
+  regs.m_Gpr = gpr;
+  regs.m_Rip = rip;
+  regs.m_SegmentBase = &ReadSegmentBase;
 
-  auto data_r = [&](uintptr_t addr, size_t sz) -> void
+  // An x86 instruction has at most 15 bytes.
+  DecodedInstruction insn;
+  DecodeInstruction(reinterpret_cast<const uint8_t*>(rip), 16, ud, regs, &insn);
+
+  // The call or return itself belongs to the current stack. The next instruction gets a new stack.
+  const uint32_t existing_stack_index = s_ThreadState.m_StackIndex;
+  if (insn.m_Flags & (kDecodeCall | kDecodeReturn))
   {
-    if (sz == 0)
-      DebugBreak();
-    if (intptr_t(addr) < 0)
-      DebugBreak();
-    if (addr)
-    {
-      reads[read_count].ea = addr;
-      reads[read_count].sz = sz;
-      ++read_count;
-    }
-  };
-
-  auto data_w = [&](uintptr_t addr, size_t sz) -> void
-  {
-    if (sz == 0)
-      DebugBreak();
-    if (intptr_t(addr) < 0)
-      DebugBreak();
-    if (addr)
-    {
-      writes[write_count].ea = addr;
-      writes[write_count].sz = sz;
-      ++write_count;
-    }
-  };
-
-  //const int dir = ctx->EFlags & (1 << 10) ? -1 : 1;
-
-  uint32_t existing_stack_index = s_ThreadState.m_StackIndex;
-
-  // Handle instructions with implicit memory operands.
-  switch (ud->mnemonic)
-  {
-    // String instructions.
-  case UD_Ilodsb:
-  case UD_Iscasb:
-    data_r(ctx->Rsi, 1);
-    break;
-  case UD_Ilodsw:
-  case UD_Iscasw:
-    data_r(ctx->Rsi, 2);
-    break;
-  case UD_Ilodsd:
-  case UD_Iscasd:
-    data_r(ctx->Rsi, 4);
-    break;
-  case UD_Ilodsq:
-  case UD_Iscasq:
-    data_r(ctx->Rsi, 8);
-    break;
-  case UD_Istosb:
-    data_w(ctx->Rdi, 1);
-    break;
-  case UD_Istosw:
-    data_w(ctx->Rdi, 2);
-    break;
-  case UD_Istosd:
-    data_w(ctx->Rdi, 4);
-    break;
-  case UD_Istosq:
-    data_w(ctx->Rdi, 8);
-    break;
-  case UD_Imovsb:
-    data_r(ctx->Rsi, 1);
-    data_w(ctx->Rdi, 1);
-    break;
-  case UD_Imovsw:
-    data_r(ctx->Rsi, 2);
-    data_w(ctx->Rdi, 2);
-    break;
-  case UD_Imovsd:
-    data_r(ctx->Rsi, 4);
-    data_w(ctx->Rdi, 4);
-    break;
-  case UD_Imovsq:
-    data_r(ctx->Rsi, 8);
-    data_w(ctx->Rdi, 8);
-    break;
-
-    // Stack operations.
-  case UD_Ipush:    data_w(ctx->Rsp, ud->operand[0].size / 8); break;
-  case UD_Ipop:     data_w(ctx->Rsp, ud->operand[0].size / 8); break;
-  case UD_Icall:    data_w(ctx->Rsp, 8); InvalidateStack(); break;
-  case UD_Iret:     data_r(ctx->Rsp, 8); InvalidateStack(); break;
+    InvalidateStack();
   }
 
-  // Handle special memory ops operands
-  switch (ud->mnemonic)
+  if (insn.m_Flags & kDecodePause)
   {
-  case UD_Ipause:
     // This helps to avoid deadlocks.
-  {
     static volatile int32_t do_ms_step = 0;
     int32_t val = AtomicIncrement(&do_ms_step);
     SleepMilliseconds((val & 0x1fff) == 0 ? 1 : 0);
-  }
-  break;
-  case UD_Ilea:
-  case UD_Inop:
-    // LEA doesn't actually access memory even though it has memory operands.
-    // There also seem to be NOPs that do crazy things with memory operands.
-    break;
-  case UD_Iprefetch:
-  case UD_Iprefetchnta:
-  case UD_Iprefetcht0:
-  case UD_Iprefetcht1:
-  case UD_Iprefetcht2:
-    prefetch_op.ea = ComputeEa(ud, 0, ctx);
-    prefetch_op.sz = 64;
-    break;
-
-  case UD_Imovntq:
-    // TODO: Handle this specially?
-    data_w(ComputeEa(ud, 0, ctx), 8);
-    break;
-
-  case UD_Imovntdq:
-  case UD_Imovntdqa:
-    // TODO: Handle this specially?
-    data_w(ComputeEa(ud, 0, ctx), 16);
-    break;
-
-  case UD_Ifxsave:
-    data_w(ComputeEa(ud, 0, ctx), 512);
-    break;
-
-  case UD_Ifxrstor:
-    data_r(ComputeEa(ud, 0, ctx), 512);
-    break;
-
-  default:
-    for (int op = 0; op < ARRAY_SIZE(ud->operand) && ud->operand[op].type != UD_NONE; ++op)
-    {
-      if (UD_OP_MEM != ud->operand[op].type)
-        continue;
-
-      switch (ud->operand[op].access)
-      {
-      case UD_OP_ACCESS_READ:
-        data_r(ComputeEa(ud, op, ctx), ud->operand[op].size / 8);
-        break;
-      case UD_OP_ACCESS_WRITE:
-        data_w(ComputeEa(ud, op, ctx), ud->operand[op].size / 8);
-        break;
-      }
-    }
   }
 
 #if 0
@@ -530,6 +319,19 @@ static void GenerateMemoryAccesses(int core_index, const ud_t* ud, uint64_t rip,
   if (!g_TraceEnabled)
     return;
 
+  ++g_DecoderStats.m_Instructions;
+  if (insn.m_Flags & kDecodeInvalid)
+  {
+    ++g_DecoderStats.m_InvalidInstructions;
+    RecordInvalidInstruction(rip);
+  }
+  if (insn.m_Flags & kDecodeUnknownSize)
+    ++g_DecoderStats.m_UnknownSizeOperands;
+  if (insn.m_Flags & kDecodeBadAddress)
+    ++g_DecoderStats.m_BadAddresses;
+  if (insn.m_Flags & kDecodeTooManyAccesses)
+    ++g_DecoderStats.m_TooManyAccesses;
+
   // Find stats line for the instruction pointer
   RipStats* stats = GetRipNode(rip, existing_stack_index);
 
@@ -537,34 +339,52 @@ static void GenerateMemoryAccesses(int core_index, const ud_t* ud, uint64_t rip,
 
   // Generate I-cache traffic.
   {
-    CacheSim::AccessResult r = g_Cache.Access(core_index, rip, ilen, CacheSim::kCodeRead);
+    CacheSim::AccessResult r = g_Cache.Access(core_index, rip, insn.m_Length ? insn.m_Length : 1, CacheSim::kCodeRead);
     stats->m_Stats[r] += 1;
+  }
 
-    // Generate prefetch traffic. Pretend prefetches are immediate reads and record how effective they were.
-    if (prefetch_op.ea)
+  // Data traffic in hardware order: prefetches and reads before writes.
+  for (uint32_t i = 0; i < insn.m_AccessCount; ++i)
+  {
+    const MemAccess& access = insn.m_Accesses[i];
+    if (access.m_Kind != kMemPrefetch)
+      continue;
+
+    ++g_DecoderStats.m_Prefetches;
+
+    // Pretend prefetches are immediate reads and record how effective they were.
+    switch (g_Cache.Access(core_index, access.m_Address, 1, CacheSim::kRead))
     {
-      switch (g_Cache.Access(core_index, prefetch_op.ea, prefetch_op.sz, CacheSim::kRead))
-      {
-      case CacheSim::kD1Hit:
-        stats->m_Stats[CacheSim::kPrefetchHitD1] += 1;
-        break;
-      case CacheSim::kL2Hit:
-        stats->m_Stats[CacheSim::kPrefetchHitL2] += 1;
-        break;
-      }
+    case CacheSim::kD1Hit:
+      stats->m_Stats[CacheSim::kPrefetchHitD1] += 1;
+      break;
+    case CacheSim::kL2Hit:
+      stats->m_Stats[CacheSim::kPrefetchHitL2] += 1;
+      break;
+    default:
+      break;
     }
   }
 
-  // Generate D-cache traffic.
-  for (int i = 0; i < read_count; ++i)
+  for (uint32_t i = 0; i < insn.m_AccessCount; ++i)
   {
-    CacheSim::AccessResult r = g_Cache.Access(core_index, reads[i].ea, reads[i].sz, CacheSim::kRead);
+    const MemAccess& access = insn.m_Accesses[i];
+    if (access.m_Kind != kMemRead)
+      continue;
+
+    ++g_DecoderStats.m_Reads;
+    CacheSim::AccessResult r = g_Cache.Access(core_index, access.m_Address, access.m_Size, CacheSim::kRead);
     stats->m_Stats[r] += 1;
   }
 
-  for (int i = 0; i < write_count; ++i)
+  for (uint32_t i = 0; i < insn.m_AccessCount; ++i)
   {
-    CacheSim::AccessResult r = g_Cache.Access(core_index, writes[i].ea, writes[i].sz, CacheSim::kWrite);
+    const MemAccess& access = insn.m_Accesses[i];
+    if (access.m_Kind != kMemWrite)
+      continue;
+
+    ++g_DecoderStats.m_Writes;
+    CacheSim::AccessResult r = g_Cache.Access(core_index, access.m_Address, access.m_Size, CacheSim::kWrite);
     stats->m_Stats[r] += 1;
   }
 }
@@ -655,6 +475,28 @@ namespace
   {
     fwrite(&val, 1, sizeof val, f);
   }
+
+  void PrintCaptureSummary(const char* filename)
+  {
+    using namespace CacheSim;
+    const DecoderStats& s = g_DecoderStats;
+    const double invalid_percent = s.m_Instructions ? 100.0 * double(s.m_InvalidInstructions) / double(s.m_Instructions) : 0.0;
+
+    char msg[1024];
+    snprintf(msg, sizeof msg,
+      "CacheSim: wrote %s\n"
+      "CacheSim: %llu instructions, %llu reads, %llu writes, %llu prefetches\n"
+      "CacheSim: decoder: %llu unknown instructions (%.4f%%), %llu operands without size, %llu bad addresses\n",
+      filename,
+      (unsigned long long)s.m_Instructions, (unsigned long long)s.m_Reads, (unsigned long long)s.m_Writes, (unsigned long long)s.m_Prefetches,
+      (unsigned long long)s.m_InvalidInstructions, invalid_percent,
+      (unsigned long long)s.m_UnknownSizeOperands, (unsigned long long)s.m_BadAddresses);
+
+    fputs(msg, stderr);
+#if defined(_MSC_VER)
+    OutputDebugStringA(msg);
+#endif
+  }
 }
 
 #ifdef _MSC_VER
@@ -684,7 +526,7 @@ void CacheSimEndCapture(bool save)
 
   char filename[512];
   GetFilenameForSave(filename, ARRAY_SIZE(filename));
-  
+
   if (FILE* f = fopen(filename, "wb"))
   {
     auto align = [&f]()
@@ -790,6 +632,7 @@ void CacheSimEndCapture(bool save)
     }
 
     fclose(f);
+    PrintCaptureSummary(filename);
   }
   else
   {

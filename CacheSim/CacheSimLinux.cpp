@@ -111,18 +111,11 @@ static void ConvertToWinStyleContext(CONTEXT* out, const mcontext_t* in)
   out->Rip = in->gregs[REG_RIP];
 }
 
-static uintptr_t AdjustFsSegment(uintptr_t address)
+static uint64_t ReadSegmentBase(CacheSim::SegmentBase segment)
 {
-  unsigned long fsbase;
-  arch_prctl(ARCH_GET_FS, &fsbase);
-  return (uintptr_t)fsbase + address;
-}
-
-static uintptr_t AdjustGsSegment(uintptr_t address)
-{
-  unsigned long gsbase;
-  arch_prctl(ARCH_GET_GS, &gsbase);
-  return (uintptr_t)gsbase + address;
+  unsigned long base = 0;
+  arch_prctl(segment == CacheSim::kSegmentFs ? ARCH_GET_FS : ARCH_GET_GS, &base);
+  return (uint64_t)base;
 }
 
 static void HandleTrap(int signo, siginfo_t* siginfo, void* ucontext_param)
@@ -174,10 +167,7 @@ static void HandleTrap(int signo, siginfo_t* siginfo, void* ucontext_param)
       s_ThreadState.m_StackIndex = InsertStack((const uintptr_t*)&callstack[1], frame_count - 1);
     }
 
-    ud_set_input_buffer(ud, (const uint8_t*)rip, 16);
-    ud_set_pc(ud, rip);
-    int ilen = ud_disassemble(ud);
-    GenerateMemoryAccesses(core_index, ud, rip, ilen, &context);
+    ProcessInstruction(core_index, ud, rip, reinterpret_cast<const uint64_t*>(&context.Rax));
   }
 }
 
@@ -243,6 +233,7 @@ bool CacheSimStartCapture()
 
   // Reset.
   g_Cache.Init();
+  ResetCaptureCounters();
 
   pid_t child = fork();
   if (child != 0)

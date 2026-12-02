@@ -23,17 +23,42 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-cmake_minimum_required(VERSION 3.4)
+cmake_minimum_required(VERSION 3.16)
 
-project(CacheSim VERSION 1.0 LANGUAGES C CXX)
+project(CacheSim VERSION 2.0 LANGUAGES C CXX)
 
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
+option(CACHESIM_BUILD_UI "Build the Qt UI when Qt 5 is available" ON)
+option(CACHESIM_BUILD_TESTS "Build the unit tests (needs the googletest submodule)" ON)
+option(CACHESIM_BUILD_EXAMPLES "Build the example programs" ON)
+set(CACHESIM_RAYLIB_DIR "" CACHE PATH "Root of a raylib source tree. When set, the raylib examples are built.")
+
 add_subdirectory(udis86)
 add_subdirectory(CacheSim)
-add_subdirectory(UI)
-add_subdirectory(UnitTest)
 
-add_subdirectory(Examples)
+if (CACHESIM_BUILD_UI)
+  find_package(Qt5 COMPONENTS Widgets QUIET)
+  if (Qt5_FOUND)
+    add_subdirectory(UI)
+  else ()
+    message(STATUS "Qt 5 not found: CacheSimUI is not built")
+  endif ()
+endif ()
+
+if (CACHESIM_BUILD_TESTS)
+  if (EXISTS "${CMAKE_SOURCE_DIR}/googletest/googletest/src/gtest-all.cc")
+    add_subdirectory(UnitTest)
+  else ()
+    message(STATUS "googletest submodule not found: unit tests are not built")
+  endif ()
+endif ()
+
+if (CACHESIM_BUILD_EXAMPLES)
+  add_subdirectory(Examples)
+endif ()

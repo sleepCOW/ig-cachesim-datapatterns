@@ -70,31 +70,18 @@ namespace CacheSim
 
 }
 
-static bool s_HaveFsGsBase = false;
-
-static uintptr_t AdjustFsSegment(uintptr_t address)
+static uint64_t ReadSegmentBase(CacheSim::SegmentBase segment)
 {
-  if (s_HaveFsGsBase)
-  {
-    return _readfsbase_u64() + address;
-  }
-  else
-  {
-    return 0;
-  }
+  // On x64 Windows, GS points to the TEB of the thread and FS has no base.
+  // The trap handler runs on the traced thread, so this is the TEB of the traced thread.
+  return segment == CacheSim::kSegmentGs ? reinterpret_cast<uint64_t>(NtCurrentTeb()) : 0;
 }
 
-static uintptr_t AdjustGsSegment(uintptr_t address)
-{
-  if (s_HaveFsGsBase)
-  {
-    return _readgsbase_u64() + address;
-  }
-  else
-  {
-    return 0;
-  }
-}
+// ProcessInstruction reads the 16 general purpose registers as one array that starts at Rax.
+static_assert(offsetof(CONTEXT, Rcx) == offsetof(CONTEXT, Rax) + 8 * 1, "CONTEXT register order");
+static_assert(offsetof(CONTEXT, Rsp) == offsetof(CONTEXT, Rax) + 8 * 4, "CONTEXT register order");
+static_assert(offsetof(CONTEXT, Rdi) == offsetof(CONTEXT, Rax) + 8 * 7, "CONTEXT register order");
+static_assert(offsetof(CONTEXT, R15) == offsetof(CONTEXT, Rax) + 8 * 15, "CONTEXT register order");
 
 static void empty_func()
 {
@@ -199,10 +186,7 @@ static LONG WINAPI StepFilter(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Contex
         s_ThreadState.m_StackIndex = InsertStack(callstack + 1, frame_count - 1);
       }
 
-      ud_set_input_buffer(ud, (const uint8_t*) rip, 16);
-      ud_set_pc(ud, rip);
-      int ilen = ud_disassemble(ud);
-      GenerateMemoryAccesses(core_index, ud, rip, ilen, ExcInfo->ContextRecord);
+      ProcessInstruction(core_index, ud, rip, &ExcInfo->ContextRecord->Rax);
 
       // Keep trapping.
       ExcInfo->ContextRecord->EFlags |= 0x100;
@@ -227,17 +211,13 @@ void CacheSimInit()
   HMODULE h = LoadLibraryA("kernelbase.dll");
   g_RaiseExceptionAddress = (uintptr_t) GetProcAddress(h, "RaiseException");
 
-  // Check the CPU features to see if we can read the FS/GS segment bases from userland. (Ivy bridge and later.)
+  // XSAVE writes an area whose size depends on the state components that the OS enables.
   int result[4] = { 0, 0, 0, 0 };
   __cpuid(result, 0);
-  if (/* EAX: */ result[0] >= 7)
+  if (/* EAX: */ result[0] >= 0xD)
   {
-    __cpuidex(result, 7, 0);
-
-    if (/* EBX: */ result[1] & 1)
-    {
-      s_HaveFsGsBase = true;
-    }
+    __cpuidex(result, 0xD, 0);
+    CacheSim::SetXsaveAreaSize(uint32_t(/* EBX: */ result[1]));
   }
 }
 
@@ -300,6 +280,7 @@ bool CacheSimStartCapture()
 
   // Reset.
   g_Cache.Init();
+  ResetCaptureCounters();
 
   HANDLE thread_handles[ARRAY_SIZE(s_CoreMappings)];
   int thread_count = 0;

@@ -81,9 +81,9 @@ CacheSim::AccessResult CacheSim::JaguarCacheSim::Access(int core_index, uintptr_
 {
   AccessResult r = AccessResult::kD1Hit;
 
-  // Handle straddling cache lines by looping.
+  // Handle straddling cache lines by looping. The last byte is addr + size - 1.
   uint64_t line_base = addr & ~63ull;
-  uint64_t line_end = (addr + size) & ~63ull;
+  uint64_t line_end = (addr + (size ? size : 1) - 1) & ~63ull;
 
   int module_index = (core_index / 4) & 1;
   while (line_base <= line_end)

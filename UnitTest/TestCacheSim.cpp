@@ -1,5 +1,4 @@
 #include "gtest/gtest.h"
-#include "gtest-all.cc"
 
 #include "CacheSim/CacheSimInternals.h"
 extern "C"
@@ -139,8 +138,3 @@ TEST(RunTheThing, Minimal)
 }
 #endif
 
-int main(int argc, char* argv[])
-{
-  ::testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
-}
