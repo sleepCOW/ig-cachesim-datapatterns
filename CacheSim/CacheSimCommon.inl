@@ -19,6 +19,9 @@
 #include <chrono>
 #include <stdlib.h>
 #include <time.h>
+#if !defined(_MSC_VER)
+#include <sys/stat.h>
+#endif
 
 extern "C"
 {
@@ -741,6 +744,26 @@ static void DisableTrapFlag();
 static void GetFilenameForSave(char* filename, size_t bufferSize);
 static void GetModuleList(ModuleList* moduleList);
 
+/// Creates the folders of `path` that do not exist. The last part of the path is the file.
+static void CreateParentDirectories(const char* path)
+{
+  char buffer[512];
+  snprintf(buffer, sizeof buffer, "%s", path);
+  for (char* p = buffer + 1; *p; ++p)
+  {
+    if ((*p != '/' && *p != '\\') || p[-1] == ':' || p[-1] == '/' || p[-1] == '\\')
+      continue;
+    const char separator = *p;
+    *p = 0;
+#if defined(_MSC_VER)
+    CreateDirectoryA(buffer, nullptr);
+#else
+    mkdir(buffer, 0755);
+#endif
+    *p = separator;
+  }
+}
+
 /// The capture path: CacheSimSetOutputFile or CACHESIM_OUTPUT when set, else the platform default.
 static void GetCaptureFilename(char* filename, size_t size)
 {
@@ -850,6 +873,8 @@ void CacheSimEndCapture(bool save)
   GetCaptureFilename(filename, ARRAY_SIZE(filename));
   g_LastCaptureFile[0] = 0;
 
+  if (save)
+    CreateParentDirectories(filename);
   FILE* f = save ? fopen(filename, "wb") : nullptr;
   if (f)
   {
@@ -1077,7 +1102,7 @@ void CacheSimEndCapture(bool save)
   }
   else if (save)
   {
-    fprintf(stderr, "Failed to open %s for writing", filename);
+    fprintf(stderr, "CacheSim: cannot write %s\n", filename);
   }
 
   g_Stats.FreeAll();

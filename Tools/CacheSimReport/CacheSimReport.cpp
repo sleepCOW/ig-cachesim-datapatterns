@@ -246,6 +246,13 @@ int main(int argc, char** argv)
   if (!file.Load(a.m_Capture, &error))
   {
     fprintf(stderr, "Error: %s\n", error.c_str());
+    if (error.find("does not exist") != std::string::npos)
+    {
+      fprintf(stderr,
+        "A capture comes from a program that calls CacheSimStartCapture and CacheSimEndCapture.\n"
+        "For example, run the LayoutPatterns example first:\n"
+        "  LayoutPatterns.exe --output %s\n", a.m_Capture.c_str());
+    }
     return 1;
   }
 

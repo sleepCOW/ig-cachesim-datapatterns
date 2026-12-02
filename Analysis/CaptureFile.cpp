@@ -1,6 +1,7 @@
 #include "Analysis/CaptureFile.h"
 
 #include <algorithm>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <unordered_map>
@@ -89,7 +90,7 @@ namespace CacheSimAnalysis
     FILE* f = fopen(path.c_str(), "rb");
     if (!f)
     {
-      *error = "cannot open " + path;
+      *error = errno == ENOENT ? path + " does not exist" : "cannot open " + path;
       return false;
     }
     fseek(f, 0, SEEK_END);
