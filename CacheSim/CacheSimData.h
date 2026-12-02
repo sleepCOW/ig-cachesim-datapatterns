@@ -91,6 +91,9 @@ namespace CacheSim
     kSectionRipFillHistograms   = 3,   ///< SerializedRipFillHistogram for each RIP with fills.
     kSectionInvalidInstructions = 4,   ///< SerializedInvalidInstruction: instructions the decoder did not know.
     kSectionThreads             = 5,   ///< SerializedThread for each traced thread.
+    kSectionCallFunctions       = 6,   ///< SerializedCallFunction for each function with calls.
+    kSectionCallPaths           = 7,   ///< SerializedCallPath for each function on each call path.
+    kSectionCallInfo            = 8,   ///< One SerializedCallInfo.
   };
 
   struct SerializedExtensionHeader
@@ -192,6 +195,58 @@ namespace CacheSim
     uint64_t m_Instructions;
   };
   static_assert(sizeof(SerializedThread) == 40, "bump version if you're changing this");
+
+  /// Per-call data density of one function. A "call" is one frame from the first instruction
+  /// after a CALL to its return. Self = lines that the function's own instructions touched.
+  /// Inclusive = self and all callees. The histograms count complete calls only.
+  struct SerializedCallFunction
+  {
+    uint64_t m_Rip;                   ///< Entry address (an address in the function for partial calls).
+    uint64_t m_Calls;                 ///< Complete calls.
+    uint64_t m_PartialCalls;          ///< Calls that started before the capture or ended after it.
+    uint64_t m_Instructions;          ///< Own instructions of the complete calls.
+    uint64_t m_SelfLines;
+    uint64_t m_SelfUsedBytes;
+    uint64_t m_SelfReadBytes;
+    uint64_t m_SelfWrittenBytes;
+    uint64_t m_InclLines;
+    uint64_t m_InclUsedBytes;
+    uint64_t m_InclWrittenBytes;
+    uint32_t m_SelfUtil[65];          ///< Calls by own utilization: bin N = N/64.
+    uint32_t m_InclUtil[65];          ///< Calls by inclusive utilization.
+    uint32_t m_InclLinesLog2[32];     ///< Calls by bit length of the inclusive line count.
+    uint32_t m_SelfLineBytes[65];     ///< Own lines of all calls by used bytes.
+    uint32_t m_MaxInclLines;
+    uint32_t m_MaxSelfLines;
+  };
+  static_assert(sizeof(SerializedCallFunction) == 1008, "bump version if you're changing this");
+
+  struct SerializedCallPath
+  {
+    uint64_t m_Rip;
+    uint32_t m_StackIndex;            ///< Call path in the version 2 stack data (same as SerializedNode::m_StackIndex).
+    uint32_t m_Padding;
+    uint64_t m_Calls;
+    uint64_t m_PartialCalls;
+    uint64_t m_SelfLines;
+    uint64_t m_SelfUsedBytes;
+    uint64_t m_InclLines;
+    uint64_t m_InclUsedBytes;
+  };
+  static_assert(sizeof(SerializedCallPath) == 64, "bump version if you're changing this");
+
+  struct SerializedCallInfo
+  {
+    uint64_t m_Calls;
+    uint64_t m_PartialCalls;
+    uint64_t m_Returns;
+    uint64_t m_Mismatches;            ///< Returns to an unexpected address (longjmp, exception unwinding).
+    uint64_t m_MaxDepth;
+    uint64_t m_Paths;                 ///< Distinct call paths.
+    uint64_t m_Threads;
+    uint64_t m_Reserved[9];
+  };
+  static_assert(sizeof(SerializedCallInfo) == 128, "bump version if you're changing this");
 
   template <typename T>
   const T* serializedOffset(const void* base, uint32_t offset)
