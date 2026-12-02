@@ -27,6 +27,7 @@ add_executable(CacheSimUnitTest
   TestMain.cpp
   TestAccessDecoder.cpp
   TestByteMask.cpp
+  TestCacheModel.cpp
   TestCacheSim.cpp)
 
 target_include_directories(CacheSimUnitTest

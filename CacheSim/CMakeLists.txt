@@ -28,7 +28,8 @@ add_library(CacheSimCore STATIC
   AccessDecoder.cpp
   AccessDecoder.h
   ByteMask.h
-  CacheSimInternals.cpp
+  CacheModel.cpp
+  CacheModel.h
   CacheSimInternals.h
   SimdDecoder.cpp
   SimdDecoder.h

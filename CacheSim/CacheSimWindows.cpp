@@ -77,6 +77,20 @@ static uint64_t ReadSegmentBase(CacheSim::SegmentBase segment)
   return segment == CacheSim::kSegmentGs ? reinterpret_cast<uint64_t>(NtCurrentTeb()) : 0;
 }
 
+static void GetCurrentThreadStackRange(uint64_t* low, uint64_t* high)
+{
+  const NT_TIB* tib = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+  *high = reinterpret_cast<uint64_t>(tib->StackBase);
+
+  // StackLimit moves down when the stack grows, so the low end is the base of the reservation.
+  // The trap handler runs on the stack of the thread, so a local variable is inside it.
+  MEMORY_BASIC_INFORMATION info;
+  if (VirtualQuery(&info, &info, sizeof info))
+    *low = reinterpret_cast<uint64_t>(info.AllocationBase);
+  else
+    *low = reinterpret_cast<uint64_t>(tib->StackLimit);
+}
+
 // ProcessInstruction reads the 16 general purpose registers as one array that starts at Rax.
 static_assert(offsetof(CONTEXT, Rcx) == offsetof(CONTEXT, Rax) + 8 * 1, "CONTEXT register order");
 static_assert(offsetof(CONTEXT, Rsp) == offsetof(CONTEXT, Rax) + 8 * 4, "CONTEXT register order");
@@ -145,13 +159,7 @@ static LONG WINAPI StepFilter(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Contex
 
     if (s_ThreadState.m_Generation != curr_gen)
     {
-      ud_init(ud);
-      ud_set_mode(ud, 64);
-
-      s_ThreadState.m_LogicalCoreIndex = FindLogicalCoreIndex(GetCurrentThreadId());
-
-      s_ThreadState.m_Generation = curr_gen;
-      InvalidateStack();
+      InitThreadState(curr_gen, GetCurrentThreadId());
     }
 
 
@@ -207,6 +215,7 @@ void CacheSimInit()
   g_Stats.Init();
   g_Stacks.Init();
   memset(&g_StackData, 0, sizeof g_StackData);
+  ReadEnvironmentOptions();
 
   HMODULE h = LoadLibraryA("kernelbase.dll");
   g_RaiseExceptionAddress = (uintptr_t) GetProcAddress(h, "RaiseException");
@@ -279,7 +288,6 @@ bool CacheSimStartCapture()
   }
 
   // Reset.
-  g_Cache.Init();
   ResetCaptureCounters();
 
   HANDLE thread_handles[ARRAY_SIZE(s_CoreMappings)];

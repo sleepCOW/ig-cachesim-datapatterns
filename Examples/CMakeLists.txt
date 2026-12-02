@@ -27,3 +27,4 @@ add_subdirectory(HelloWorld)
 add_subdirectory(ThreadedExample)
 
 add_subdirectory(Benchmark)
+add_subdirectory(LayoutPatterns)

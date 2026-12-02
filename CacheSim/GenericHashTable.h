@@ -53,7 +53,8 @@ namespace HashFunctions
   uint32_t HashTypeOverload(int64_t v) { return uint32_t(v) ^ uint32_t(uint64_t(v) >> 32); }
 }
 
-constexpr unsigned int BLOCK_SIZE = 4 * 1024;
+// One allocation granule of VirtualAlloc: smaller blocks waste address space and add system calls.
+constexpr unsigned int BLOCK_SIZE = 64 * 1024;
 
 template<typename ElemType> class HashTableAllocator
 {

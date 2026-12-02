@@ -34,6 +34,12 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
+if (MSVC)
+  # Release builds also get PDB files: the reports need symbols and source lines.
+  add_compile_options($<$<CONFIG:Release>:/Zi>)
+  add_link_options($<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
+endif ()
+
 option(CACHESIM_BUILD_UI "Build the Qt UI when Qt 5 is available" ON)
 option(CACHESIM_BUILD_TESTS "Build the unit tests (needs the googletest submodule)" ON)
 option(CACHESIM_BUILD_EXAMPLES "Build the example programs" ON)

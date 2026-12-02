@@ -13,6 +13,12 @@
 #include "GenericHashTable.h"
 #include "Md5.h"
 #include "AccessDecoder.h"
+#include "ByteMask.h"
+#include "CacheModel.h"
+
+#include <chrono>
+#include <stdlib.h>
+#include <time.h>
 
 extern "C"
 {
@@ -27,7 +33,8 @@ namespace CacheSim
 {
   enum
   {
-    kMaxCalls = 128
+    kMaxCalls = 128,
+    kMaxThreads = 128,
   };
 
   struct StackKey
@@ -67,6 +74,9 @@ namespace CacheSim
     ud_t        m_Disassembler;
     uint32_t    m_StackIndex;                 ///< Index of current stack in callstack data. Recomputed whenever the call stack contents changes.
     int         m_LogicalCoreIndex;           ///< Index of logical core, -1
+    uint32_t    m_ThreadSlot;                 ///< Index into g_Threads.
+    uint64_t    m_StackLow;                   ///< Stack range of the thread: [low, high). Zero when not known.
+    uint64_t    m_StackHigh;
   };
 
 #if defined(_MSC_VER)
@@ -80,7 +90,7 @@ namespace CacheSim
   static uint32_t g_TraceEnabled = 0;
 
   static volatile int32_t g_Lock;
-  static CacheSim::JaguarCacheSim g_Cache;
+  static CacheSim::CacheModel g_Cache;
 
   static int s_CoreMappingCount = 0;
   static struct { uint64_t m_ThreadId; int m_LogicalCore; } s_CoreMappings[128];
@@ -128,11 +138,24 @@ namespace CacheSim
     return l.m_Rip == r.m_Rip && l.m_StackOffset == r.m_StackOffset;
   }
 
+  /// Fill statistics of one node. Allocated on the first residency that the node causes.
+  struct NodeFillStats
+  {
+    uint64_t  m_Fills[kFillLevels];
+    uint64_t  m_UsedBytes[kFillLevels];
+    uint64_t  m_WrittenBytes[kFillLevels];
+    uint32_t  m_UnusedPrefetches[kFillLevels];
+    uint32_t  m_StackFills[kFillLevels];
+  };
+
   struct RipStats
   {
-    RipStats() { memset(m_Stats, 0, sizeof m_Stats); }
+    RipStats() { memset(this, 0, sizeof *this); }
 
-    uint32_t    m_Stats[CacheSim::kAccessResultCount];
+    uint32_t        m_Stats[CacheSim::kAccessResultCount];
+    uint32_t        m_L3Hits;
+    uintptr_t       m_Rip;
+    NodeFillStats*  m_Fill;
   };
 
   bool operator==(const StackKey& l, const StackKey& r)
@@ -162,6 +185,61 @@ namespace CacheSim
     uint32_t    m_ReserveCount;
   } g_StackData;
 
+  /// Bump allocator for capture data that the trap handler creates. The CRT heap is not safe
+  /// there: the traced thread can hold the heap lock. Freed as a whole at capture end.
+  class ChunkAllocator
+  {
+    struct Chunk
+    {
+      Chunk*  m_Next;
+      size_t  m_Size;
+      size_t  m_Used;
+    };
+
+    Chunk* m_Head = nullptr;
+
+  public:
+    void* Alloc(size_t size)
+    {
+      size = (size + 15) & ~size_t(15);
+      if (!m_Head || m_Head->m_Used + size > m_Head->m_Size)
+      {
+        const size_t chunk_size = size + sizeof(Chunk) > (1u << 20) ? size + sizeof(Chunk) : (1u << 20);
+        Chunk* chunk = static_cast<Chunk*>(VirtualMemoryAlloc(chunk_size));
+        chunk->m_Next = m_Head;
+        chunk->m_Size = chunk_size;
+        chunk->m_Used = (sizeof(Chunk) + 15) & ~size_t(15);
+        m_Head = chunk;
+      }
+      void* result = reinterpret_cast<uint8_t*>(m_Head) + m_Head->m_Used;
+      m_Head->m_Used += size;
+      memset(result, 0, size);
+      return result;
+    }
+
+    void FreeAll()
+    {
+      while (m_Head)
+      {
+        Chunk* next = m_Head->m_Next;
+        VirtualMemoryFree(m_Head, m_Head->m_Size);
+        m_Head = next;
+      }
+    }
+  };
+
+  static ChunkAllocator g_CaptureAllocator;
+
+  struct RipFillHistogram
+  {
+    RipFillHistogram() { memset(m_UsedBytes, 0, sizeof m_UsedBytes); }
+
+    uint32_t m_UsedBytes[kFillLevels][kUsedBytesBins];
+  };
+
+  /// Data fills by instruction address (all call stacks), by number of used bytes.
+  static GenericHashTable<uint64_t, RipFillHistogram> g_RipHistograms;
+
   /// Shows how much of the instruction stream the decoder understood during one capture.
   struct DecoderStats
   {
@@ -173,21 +251,30 @@ namespace CacheSim
     uint64_t m_Reads;
     uint64_t m_Writes;
     uint64_t m_Prefetches;
+    uint64_t m_StackReads;
+    uint64_t m_StackWrites;
+    uint64_t m_L3Hits;
   };
 
   static DecoderStats g_DecoderStats;
+  static SerializedFillTotals g_FillTotals[kFillLevels];
 
   /// The first distinct instructions that the decoder does not know, with their bytes.
-  struct InvalidInstruction
-  {
-    uint64_t m_Rip;
-    uint64_t m_Count;
-    uint8_t  m_Bytes[16];
-  };
-
   enum { kMaxInvalidInstructions = 32 };
-  static InvalidInstruction g_InvalidInstructions[kMaxInvalidInstructions];
+  static SerializedInvalidInstruction g_InvalidInstructions[kMaxInvalidInstructions];
   static uint32_t g_InvalidInstructionCount;
+
+  /// Threads that executed traced instructions in this capture.
+  static SerializedThread g_Threads[kMaxThreads];
+  static uint32_t g_ThreadCount;
+
+  /// Options for the next capture.
+  static CachePreset g_CachePreset = CachePreset::kJaguar;
+  static char g_OutputPath[512];
+  static char g_LastCaptureFile[512];
+
+  static uint64_t g_CaptureStartTime;
+  static std::chrono::steady_clock::time_point g_CaptureStartClock;
 
   static void RecordInvalidInstruction(uint64_t rip)
   {
@@ -202,24 +289,100 @@ namespace CacheSim
 
     if (g_InvalidInstructionCount < kMaxInvalidInstructions)
     {
-      InvalidInstruction& entry = g_InvalidInstructions[g_InvalidInstructionCount++];
+      SerializedInvalidInstruction& entry = g_InvalidInstructions[g_InvalidInstructionCount++];
       entry.m_Rip = rip;
       entry.m_Count = 1;
       memcpy(entry.m_Bytes, (const void*)rip, sizeof entry.m_Bytes);
     }
   }
 
+  /// Receives each residency that ends in the cache model and charges it to the node that
+  /// caused the fill. The cache model calls it inside the global lock.
+  class FillSink : public ResidencySink
+  {
+  public:
+    void OnResidencyEnd(const ResidencyEnd& e) override
+    {
+      const uint32_t level = e.m_Level;
+      SerializedFillTotals& totals = g_FillTotals[level];
+
+      if (e.m_Flags & kResidencyEvicted)
+        ++totals.m_EndedByEviction;
+      else if (e.m_Flags & kResidencyInvalidated)
+        ++totals.m_EndedByInvalidation;
+      else if (e.m_Flags & kResidencyFlushed)
+        ++totals.m_EndedByFlush;
+
+      if (e.m_Flags & kResidencyCode)
+      {
+        ++totals.m_CodeFills;
+        return;
+      }
+
+      const uint32_t used = PopCount64(e.m_UsedMask);
+      RipStats* node = reinterpret_cast<RipStats*>(e.m_FillTag);
+      NodeFillStats* fill = nullptr;
+      if (node)
+      {
+        if (!node->m_Fill)
+          node->m_Fill = static_cast<NodeFillStats*>(g_CaptureAllocator.Alloc(sizeof(NodeFillStats)));
+        fill = node->m_Fill;
+      }
+
+      if (e.m_Flags & kResidencyStack)
+      {
+        ++totals.m_StackFills;
+        totals.m_StackUsedBytes += used;
+        if (fill)
+          ++fill->m_StackFills[level];
+        return;
+      }
+
+      const uint32_t written = PopCount64(e.m_WrittenMask);
+      const bool unused_prefetch = (e.m_Flags & kResidencyPrefetch) && used == 0;
+
+      ++totals.m_Fills;
+      totals.m_UsedBytes += used;
+      totals.m_WrittenBytes += written;
+      ++totals.m_UsedBytesHistogram[used];
+      if (unused_prefetch)
+        ++totals.m_UnusedPrefetches;
+
+      if (fill)
+      {
+        ++fill->m_Fills[level];
+        fill->m_UsedBytes[level] += used;
+        fill->m_WrittenBytes[level] += written;
+        if (unused_prefetch)
+          ++fill->m_UnusedPrefetches[level];
+
+        RipFillHistogram* histogram = g_RipHistograms.Insert(node->m_Rip);
+        ++histogram->m_UsedBytes[level][used];
+      }
+    }
+  };
+
+  static FillSink g_FillSink;
+
   /// Clears the per-capture counters. Call before tracing starts.
   static void ResetCaptureCounters()
   {
     memset(&g_DecoderStats, 0, sizeof g_DecoderStats);
+    memset(g_FillTotals, 0, sizeof g_FillTotals);
     memset(g_InvalidInstructions, 0, sizeof g_InvalidInstructions);
     g_InvalidInstructionCount = 0;
+    memset(g_Threads, 0, sizeof g_Threads);
+    g_ThreadCount = 0;
+    g_Cache.Init(g_CachePreset, &g_FillSink);
+    g_CaptureStartTime = uint64_t(time(nullptr));
+    g_CaptureStartClock = std::chrono::steady_clock::now();
   }
 
   RipStats* GetRipNode(uintptr_t pc, uint32_t stack_offset)
   {
-    return g_Stats.Insert(RipKey(pc, stack_offset));
+    RipStats* stats = g_Stats.Insert(RipKey(pc, stack_offset));
+    stats->m_Rip = pc;
+    return stats;
   }
 
   uint32_t InsertStack(const uintptr_t frames[], uint32_t frame_count)
@@ -265,10 +428,46 @@ namespace CacheSim
 /// Returns the FS or GS base of the calling thread. Platform specific.
 static uint64_t ReadSegmentBase(CacheSim::SegmentBase segment);
 
+/// Returns the stack range [low, high) of the calling thread, or zeros. Platform specific.
+static void GetCurrentThreadStackRange(uint64_t* low, uint64_t* high);
+
+static int FindLogicalCoreIndex(uint64_t thread_id);
+
 static void InvalidateStack()
 {
   using namespace CacheSim;
   s_ThreadState.m_StackIndex = ~0u;
+}
+
+/// Brings the thread state up to date for a new capture generation. Runs on the traced thread.
+static void InitThreadState(int32_t generation, uint64_t thread_id)
+{
+  using namespace CacheSim;
+  ThreadState& ts = s_ThreadState;
+
+  ud_init(&ts.m_Disassembler);
+  ud_set_mode(&ts.m_Disassembler, 64);
+
+  ts.m_LogicalCoreIndex = FindLogicalCoreIndex(thread_id);
+  ts.m_Generation = generation;
+  ts.m_ThreadSlot = ~0u;
+  GetCurrentThreadStackRange(&ts.m_StackLow, &ts.m_StackHigh);
+  InvalidateStack();
+
+  if (ts.m_LogicalCoreIndex >= 0)
+  {
+    AutoSpinLock lock;
+    if (g_ThreadCount < kMaxThreads)
+    {
+      SerializedThread& t = g_Threads[g_ThreadCount];
+      t.m_ThreadId = thread_id;
+      t.m_Core = ts.m_LogicalCoreIndex;
+      t.m_StackLow = ts.m_StackLow;
+      t.m_StackHigh = ts.m_StackHigh;
+      t.m_Instructions = 0;
+      ts.m_ThreadSlot = g_ThreadCount++;
+    }
+  }
 }
 
 /// Simulates one instruction. `gpr` holds the 16 general purpose registers in hardware order
@@ -301,6 +500,10 @@ static void ProcessInstruction(int core_index, ud_t* ud, uint64_t rip, const uin
     SleepMilliseconds((val & 0x1fff) == 0 ? 1 : 0);
   }
 
+  const uint64_t stack_low = s_ThreadState.m_StackLow;
+  const uint64_t stack_high = s_ThreadState.m_StackHigh;
+  const uint32_t thread_slot = s_ThreadState.m_ThreadSlot;
+
 #if 0
   // This is a good thing to have while developing, but not in production.
   // It's not safe to call printf() here, because the thread we're tracing might be inside printf() too.
@@ -320,6 +523,8 @@ static void ProcessInstruction(int core_index, ud_t* ud, uint64_t rip, const uin
     return;
 
   ++g_DecoderStats.m_Instructions;
+  if (thread_slot < g_ThreadCount)
+    ++g_Threads[thread_slot].m_Instructions;
   if (insn.m_Flags & kDecodeInvalid)
   {
     ++g_DecoderStats.m_InvalidInstructions;
@@ -337,55 +542,72 @@ static void ProcessInstruction(int core_index, ud_t* ud, uint64_t rip, const uin
 
   stats->m_Stats[CacheSim::kInstructionsExecuted] += 1;
 
+  AccessContext ctx;
+  ctx.m_FillTag = reinterpret_cast<uint64_t>(stats);
+
   // Generate I-cache traffic.
   {
-    CacheSim::AccessResult r = g_Cache.Access(core_index, rip, insn.m_Length ? insn.m_Length : 1, CacheSim::kCodeRead);
+    CacheSim::AccessResult r = g_Cache.Access(core_index, rip, insn.m_Length ? insn.m_Length : 1, CacheSim::kCodeRead, ctx);
     stats->m_Stats[r] += 1;
   }
 
   // Data traffic in hardware order: prefetches and reads before writes.
-  for (uint32_t i = 0; i < insn.m_AccessCount; ++i)
+  for (int pass = 0; pass < 3; ++pass)
   {
-    const MemAccess& access = insn.m_Accesses[i];
-    if (access.m_Kind != kMemPrefetch)
-      continue;
+    const MemAccessKind kind = pass == 0 ? kMemPrefetch : (pass == 1 ? kMemRead : kMemWrite);
 
-    ++g_DecoderStats.m_Prefetches;
-
-    // Pretend prefetches are immediate reads and record how effective they were.
-    switch (g_Cache.Access(core_index, access.m_Address, 1, CacheSim::kRead))
+    for (uint32_t i = 0; i < insn.m_AccessCount; ++i)
     {
-    case CacheSim::kD1Hit:
-      stats->m_Stats[CacheSim::kPrefetchHitD1] += 1;
-      break;
-    case CacheSim::kL2Hit:
-      stats->m_Stats[CacheSim::kPrefetchHitL2] += 1;
-      break;
-    default:
-      break;
+      const MemAccess& access = insn.m_Accesses[i];
+      if (access.m_Kind != kind)
+        continue;
+
+      const bool is_stack = access.m_Address >= stack_low && access.m_Address < stack_high;
+      ctx.m_Flags = is_stack ? kResidencyStack : 0;
+
+      if (kind == kMemPrefetch)
+      {
+        ++g_DecoderStats.m_Prefetches;
+
+        // Prefetches load the line at once. Record how many were for lines already in the cache.
+        switch (g_Cache.Prefetch(core_index, access.m_Address, ctx))
+        {
+        case kHitL1:
+          stats->m_Stats[CacheSim::kPrefetchHitD1] += 1;
+          break;
+        case kHitL2:
+        case kHitL3:
+          stats->m_Stats[CacheSim::kPrefetchHitL2] += 1;
+          break;
+        default:
+          break;
+        }
+        continue;
+      }
+
+      if (kind == kMemRead)
+      {
+        ++g_DecoderStats.m_Reads;
+        if (is_stack)
+          ++g_DecoderStats.m_StackReads;
+      }
+      else
+      {
+        ++g_DecoderStats.m_Writes;
+        if (is_stack)
+          ++g_DecoderStats.m_StackWrites;
+      }
+
+      HitLevel level;
+      CacheSim::AccessResult r = g_Cache.Access(core_index, access.m_Address, access.m_Size,
+                                                kind == kMemRead ? CacheSim::kRead : CacheSim::kWrite, ctx, &level);
+      stats->m_Stats[r] += 1;
+      if (level == kHitL3)
+      {
+        ++stats->m_L3Hits;
+        ++g_DecoderStats.m_L3Hits;
+      }
     }
-  }
-
-  for (uint32_t i = 0; i < insn.m_AccessCount; ++i)
-  {
-    const MemAccess& access = insn.m_Accesses[i];
-    if (access.m_Kind != kMemRead)
-      continue;
-
-    ++g_DecoderStats.m_Reads;
-    CacheSim::AccessResult r = g_Cache.Access(core_index, access.m_Address, access.m_Size, CacheSim::kRead);
-    stats->m_Stats[r] += 1;
-  }
-
-  for (uint32_t i = 0; i < insn.m_AccessCount; ++i)
-  {
-    const MemAccess& access = insn.m_Accesses[i];
-    if (access.m_Kind != kMemWrite)
-      continue;
-
-    ++g_DecoderStats.m_Writes;
-    CacheSim::AccessResult r = g_Cache.Access(core_index, access.m_Address, access.m_Size, CacheSim::kWrite);
-    stats->m_Stats[r] += 1;
   }
 }
 
@@ -447,6 +669,50 @@ void CacheSimSetThreadCoreMapping(uint64_t thread_id, int logical_core_id)
   ++s_CoreMappingCount;
 }
 
+#if defined(_MSC_VER)
+__declspec(dllexport)
+#endif
+bool CacheSimSetCacheModel(const char* name)
+{
+  using namespace CacheSim;
+  CachePreset preset;
+  if (!FindCachePreset(name, &preset))
+    return false;
+  g_CachePreset = preset;
+  return true;
+}
+
+#if defined(_MSC_VER)
+__declspec(dllexport)
+#endif
+void CacheSimSetOutputFile(const char* path)
+{
+  using namespace CacheSim;
+  snprintf(g_OutputPath, sizeof g_OutputPath, "%s", path ? path : "");
+}
+
+#if defined(_MSC_VER)
+__declspec(dllexport)
+#endif
+const char* CacheSimGetLastCaptureFile(void)
+{
+  return CacheSim::g_LastCaptureFile;
+}
+
+/// Reads CACHESIM_MODEL and CACHESIM_OUTPUT. Called from CacheSimInit.
+static void ReadEnvironmentOptions()
+{
+  if (const char* model = getenv("CACHESIM_MODEL"))
+  {
+    if (!CacheSimSetCacheModel(model))
+      fprintf(stderr, "CacheSim: unknown CACHESIM_MODEL '%s' (use jaguar or zen2)\n", model);
+  }
+  if (const char* output = getenv("CACHESIM_OUTPUT"))
+  {
+    CacheSimSetOutputFile(output);
+  }
+}
+
 
 struct ModuleInfo
 {
@@ -469,6 +735,31 @@ static void DisableTrapFlag();
 static void GetFilenameForSave(char* filename, size_t bufferSize);
 static void GetModuleList(ModuleList* moduleList);
 
+/// The capture path: CacheSimSetOutputFile or CACHESIM_OUTPUT when set, else the platform default.
+static void GetCaptureFilename(char* filename, size_t size)
+{
+  using namespace CacheSim;
+  char default_name[512];
+  GetFilenameForSave(default_name, sizeof default_name);
+
+  const size_t len = strlen(g_OutputPath);
+  if (len == 0)
+  {
+    snprintf(filename, size, "%s", default_name);
+    return;
+  }
+
+  const char last = g_OutputPath[len - 1];
+  if (last == '/' || last == '\\')
+  {
+    // GetFilenameForSave gives a bare file name: put it in the directory.
+    snprintf(filename, size, "%s%s", g_OutputPath, default_name);
+    return;
+  }
+
+  snprintf(filename, size, "%s", g_OutputPath);
+}
+
 namespace
 {
   template<typename T> void WriteHelper(FILE* f, const T& val)
@@ -476,19 +767,41 @@ namespace
     fwrite(&val, 1, sizeof val, f);
   }
 
+  int64_t FileTell(FILE* f)
+  {
+#if defined(_MSC_VER)
+    return _ftelli64(f);
+#else
+    return ftello(f);
+#endif
+  }
+
+  void FileSeek(FILE* f, int64_t offset)
+  {
+#if defined(_MSC_VER)
+    _fseeki64(f, offset, SEEK_SET);
+#else
+    fseeko(f, offset, SEEK_SET);
+#endif
+  }
+
   void PrintCaptureSummary(const char* filename)
   {
     using namespace CacheSim;
     const DecoderStats& s = g_DecoderStats;
     const double invalid_percent = s.m_Instructions ? 100.0 * double(s.m_InvalidInstructions) / double(s.m_Instructions) : 0.0;
+    const SerializedFillTotals& mem = g_FillTotals[kFillMemory];
+    const double mem_util = mem.m_Fills ? 100.0 * double(mem.m_UsedBytes) / double(mem.m_Fills * kLineSize) : 0.0;
 
     char msg[1024];
     snprintf(msg, sizeof msg,
-      "CacheSim: wrote %s\n"
+      "CacheSim: wrote %s (model %s)\n"
       "CacheSim: %llu instructions, %llu reads, %llu writes, %llu prefetches\n"
+      "CacheSim: memory fills %llu, used %.1f%% of fetched bytes\n"
       "CacheSim: decoder: %llu unknown instructions (%.4f%%), %llu operands without size, %llu bad addresses\n",
-      filename,
+      filename, GetCachePresetName(g_CachePreset),
       (unsigned long long)s.m_Instructions, (unsigned long long)s.m_Reads, (unsigned long long)s.m_Writes, (unsigned long long)s.m_Prefetches,
+      (unsigned long long)mem.m_Fills, mem_util,
       (unsigned long long)s.m_InvalidInstructions, invalid_percent,
       (unsigned long long)s.m_UnknownSizeOperands, (unsigned long long)s.m_BadAddresses);
 
@@ -509,8 +822,8 @@ void CacheSimEndCapture(bool save)
 
   DisableTrapFlag();
 
-  if (!save)
-    return;
+  const uint64_t duration_us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+    std::chrono::steady_clock::now() - g_CaptureStartClock).count());
 
   // It's tempting to remove the signal handler here
   //
@@ -524,14 +837,19 @@ void CacheSimEndCapture(bool save)
 
   AutoSpinLock lock;
 
-  char filename[512];
-  GetFilenameForSave(filename, ARRAY_SIZE(filename));
+  // End the residencies of all lines that are still cached, so that their bytes count.
+  g_Cache.FlushAll();
 
-  if (FILE* f = fopen(filename, "wb"))
+  char filename[512];
+  GetCaptureFilename(filename, ARRAY_SIZE(filename));
+  g_LastCaptureFile[0] = 0;
+
+  FILE* f = save ? fopen(filename, "wb") : nullptr;
+  if (f)
   {
     auto align = [&f]()
     {
-      if (int needed = (8 - (ftell(f) & 7)) & 7)
+      if (int needed = int((8 - (FileTell(f) & 7)) & 7))
       {
         static const uint8_t padding[8] = { 0 };
         fwrite(padding, 1, needed, f);
@@ -544,10 +862,10 @@ void CacheSimEndCapture(bool save)
 
     struct PatchWord
     {
-      long m_Offset;
+      int64_t m_Offset;
       FILE* m_File;
 
-      explicit PatchWord(FILE* f) : m_File(f), m_Offset(ftell(f))
+      explicit PatchWord(FILE* f) : m_Offset(FileTell(f)), m_File(f)
       {
         static const uint8_t placeholder[] = { 0xcc, 0xdd, 0xee, 0xff };
         fwrite(placeholder, 1, sizeof placeholder, f);
@@ -555,19 +873,19 @@ void CacheSimEndCapture(bool save)
 
       void Update(uint32_t value)
       {
-        long pos = ftell(m_File);
-        fseek(m_File, m_Offset, SEEK_SET);
-        if (ftell(m_File) != m_Offset)
+        int64_t pos = FileTell(m_File);
+        FileSeek(m_File, m_Offset);
+        if (FileTell(m_File) != m_Offset)
         {
           DebugBreak();
         }
         fwrite(&value, 1, sizeof value, m_File);
-        fseek(m_File, pos, SEEK_SET);
+        FileSeek(m_File, pos);
       }
     };
 
-    welem(0xcace51afu);
-    welem(0x00000002u);
+    welem(kFileMagic);
+    welem(kCurrentVersion);
 
     PatchWord module_offset{ f };
     PatchWord module_count{ f };
@@ -584,13 +902,18 @@ void CacheSimEndCapture(bool save)
     welem(0u); // symbol_count
     welem(0u); // symbol_text_offset
 
+    // Version 3 extension header: directly after the version 2 header.
+    const int64_t extension_offset = FileTell(f);
+    SerializedExtensionHeader extension = {};
+    welem(extension);
+
     GetModuleList(&g_ModuleList);
 
     if (g_ModuleList.m_Count > 0)
     {
       align();
 
-      module_offset.Update(ftell(f));
+      module_offset.Update(uint32_t(FileTell(f)));
       module_count.Update(static_cast<uint32_t>(g_ModuleList.m_Count));
       uint32_t str_section_size = 0;
 
@@ -605,7 +928,7 @@ void CacheSimEndCapture(bool save)
         str_section_size += (uint32_t)len;
       }
 
-      module_str_offset.Update(ftell(f));
+      module_str_offset.Update(uint32_t(FileTell(f)));
       for (size_t i = 0; i < g_ModuleList.m_Count; ++i)
       {
         wdata(g_ModuleList.m_Infos[i].m_Filename, strlen(g_ModuleList.m_Infos[i].m_Filename) + 1);
@@ -614,33 +937,145 @@ void CacheSimEndCapture(bool save)
     align();
 
     // Write raw values for stack frames
-    frame_offset.Update(ftell(f));
+    frame_offset.Update(uint32_t(FileTell(f)));
     frame_count.Update(g_StackData.m_Count);
     wdata(g_StackData.m_Frames, g_StackData.m_Count * sizeof g_StackData.m_Frames[0]);
 
     align();
     // Write stats
-    stats_offset.Update(ftell(f));
+    stats_offset.Update(uint32_t(FileTell(f)));
     stats_count.Update((uint32_t)g_Stats.GetCount());
 
+    uint32_t fill_node_count = 0;
     for (const RipKey& key : g_Stats.Keys())
     {
+      const RipStats& value = *g_Stats.Find(key);
       welem(key.m_Rip);
       welem(key.m_StackOffset);
-      welem(*g_Stats.Find(key));
+      wdata(value.m_Stats, sizeof value.m_Stats);
       welem(static_cast<uint32_t>(0));
+      if (value.m_Fill || value.m_L3Hits)
+        ++fill_node_count;
     }
 
+    // ---- Version 3 sections ----
+    SerializedSection sections[8];
+    uint32_t section_count = 0;
+
+    auto begin_section = [&](uint32_t type, uint32_t element_size, uint64_t count)
+    {
+      align();
+      SerializedSection& s = sections[section_count++];
+      s.m_Type = type;
+      s.m_ElementSize = element_size;
+      s.m_Offset = uint64_t(FileTell(f));
+      s.m_Count = count;
+    };
+
+    {
+      SerializedCaptureInfo info;
+      memset(&info, 0, sizeof info);
+      const CacheGeometry geometry = GetCacheGeometry(g_CachePreset);
+      info.m_CachePreset = uint32_t(g_CachePreset);
+      info.m_LineSize = kLineSize;
+      info.m_L1DSize = geometry.m_L1D.m_SizeBytes;
+      info.m_L1DWays = geometry.m_L1D.m_Ways;
+      info.m_L1ISize = geometry.m_L1I.m_SizeBytes;
+      info.m_L1IWays = geometry.m_L1I.m_Ways;
+      info.m_L2Size = geometry.m_L2.m_SizeBytes;
+      info.m_L2Ways = geometry.m_L2.m_Ways;
+      info.m_L2CoresPerCache = geometry.m_L2.m_CoresPerCache;
+      info.m_L3Size = geometry.m_L3.m_SizeBytes;
+      info.m_L3Ways = geometry.m_L3.m_Ways;
+      info.m_L3CoresPerCache = geometry.m_L3.m_CoresPerCache;
+      info.m_StartTime = g_CaptureStartTime;
+      info.m_DurationMicroseconds = duration_us;
+      info.m_Instructions = g_DecoderStats.m_Instructions;
+      info.m_InvalidInstructions = g_DecoderStats.m_InvalidInstructions;
+      info.m_UnknownSizeOperands = g_DecoderStats.m_UnknownSizeOperands;
+      info.m_BadAddresses = g_DecoderStats.m_BadAddresses;
+      info.m_TooManyAccesses = g_DecoderStats.m_TooManyAccesses;
+      info.m_Reads = g_DecoderStats.m_Reads;
+      info.m_Writes = g_DecoderStats.m_Writes;
+      info.m_Prefetches = g_DecoderStats.m_Prefetches;
+      info.m_StackReads = g_DecoderStats.m_StackReads;
+      info.m_StackWrites = g_DecoderStats.m_StackWrites;
+      info.m_L3Hits = g_DecoderStats.m_L3Hits;
+      memcpy(info.m_Levels, g_FillTotals, sizeof info.m_Levels);
+
+      begin_section(kSectionCaptureInfo, sizeof info, 1);
+      welem(info);
+    }
+
+    {
+      begin_section(kSectionNodeFills, sizeof(SerializedNodeFill), fill_node_count);
+      uint32_t node_index = 0;
+      for (const RipKey& key : g_Stats.Keys())
+      {
+        const RipStats& value = *g_Stats.Find(key);
+        if (value.m_Fill || value.m_L3Hits)
+        {
+          SerializedNodeFill node;
+          memset(&node, 0, sizeof node);
+          node.m_NodeIndex = node_index;
+          node.m_L3Hits = value.m_L3Hits;
+          if (const NodeFillStats* fill = value.m_Fill)
+          {
+            for (uint32_t level = 0; level < kFillLevels; ++level)
+            {
+              node.m_Fills[level] = fill->m_Fills[level];
+              node.m_UsedBytes[level] = fill->m_UsedBytes[level];
+              node.m_WrittenBytes[level] = fill->m_WrittenBytes[level];
+              node.m_UnusedPrefetches[level] = fill->m_UnusedPrefetches[level];
+              node.m_StackFills[level] = fill->m_StackFills[level];
+            }
+          }
+          welem(node);
+        }
+        ++node_index;
+      }
+    }
+
+    {
+      begin_section(kSectionRipFillHistograms, sizeof(SerializedRipFillHistogram), g_RipHistograms.GetCount());
+      for (const uint64_t& rip : g_RipHistograms.Keys())
+      {
+        SerializedRipFillHistogram h;
+        memset(&h, 0, sizeof h);
+        h.m_Rip = rip;
+        memcpy(h.m_UsedBytes, g_RipHistograms.Find(rip)->m_UsedBytes, sizeof h.m_UsedBytes);
+        welem(h);
+      }
+    }
+
+    begin_section(kSectionInvalidInstructions, sizeof(SerializedInvalidInstruction), g_InvalidInstructionCount);
+    wdata(g_InvalidInstructions, g_InvalidInstructionCount * sizeof(SerializedInvalidInstruction));
+
+    begin_section(kSectionThreads, sizeof(SerializedThread), g_ThreadCount);
+    wdata(g_Threads, g_ThreadCount * sizeof(SerializedThread));
+
+    align();
+    extension.m_Magic = kExtensionMagic;
+    extension.m_SectionCount = section_count;
+    extension.m_SectionTableOffset = uint64_t(FileTell(f));
+    wdata(sections, section_count * sizeof(SerializedSection));
+
+    FileSeek(f, extension_offset);
+    welem(extension);
+
     fclose(f);
+    snprintf(g_LastCaptureFile, sizeof g_LastCaptureFile, "%s", filename);
     PrintCaptureSummary(filename);
   }
-  else
+  else if (save)
   {
     fprintf(stderr, "Failed to open %s for writing", filename);
   }
 
   g_Stats.FreeAll();
   g_Stacks.FreeAll();
+  g_RipHistograms.FreeAll();
+  g_CaptureAllocator.FreeAll();
 
   VirtualMemoryFree(g_StackData.m_Frames, g_StackData.m_ReserveCount);
   memset(&g_StackData, 0, sizeof g_StackData);

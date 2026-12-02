@@ -111,6 +111,14 @@ static void ConvertToWinStyleContext(CONTEXT* out, const mcontext_t* in)
   out->Rip = in->gregs[REG_RIP];
 }
 
+static void GetCurrentThreadStackRange(uint64_t* low, uint64_t* high)
+{
+  // pthread_getattr_np allocates memory, which is not safe in a signal handler.
+  // Without a range, stack accesses count as ordinary data.
+  *low = 0;
+  *high = 0;
+}
+
 static uint64_t ReadSegmentBase(CacheSim::SegmentBase segment)
 {
   unsigned long base = 0;
@@ -135,13 +143,7 @@ static void HandleTrap(int signo, siginfo_t* siginfo, void* ucontext_param)
 
   if (s_ThreadState.m_Generation != curr_gen)
   {
-    ud_init(ud);
-    ud_set_mode(ud, 64);
-
-    s_ThreadState.m_LogicalCoreIndex = FindLogicalCoreIndex(CacheSimGetCurrentThreadId());
-
-    s_ThreadState.m_Generation = curr_gen;
-    InvalidateStack();
+    InitThreadState(curr_gen, CacheSimGetCurrentThreadId());
   }
 
 
@@ -179,6 +181,7 @@ void CacheSimInit()
   g_Stats.Init();
   g_Stacks.Init();
   memset(&g_StackData, 0, sizeof g_StackData);
+  ReadEnvironmentOptions();
 
   int len = readlink("/proc/self/exe", executable_filepath, ARRAY_SIZE(executable_filepath));
 
@@ -232,7 +235,6 @@ bool CacheSimStartCapture()
   }
 
   // Reset.
-  g_Cache.Init();
   ResetCaptureCounters();
 
   pid_t child = fork();

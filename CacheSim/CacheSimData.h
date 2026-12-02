@@ -71,7 +71,126 @@ namespace CacheSim
   };
   static_assert(sizeof(SerializedSymbol) == 32, "bump version if you're changing this");
 
-  static constexpr uint32_t kCurrentVersion = 0x2;
+  static constexpr uint32_t kCurrentVersion = 0x3;
+  static constexpr uint32_t kFileMagic = 0xcace51afu;
+
+  // ---- Version 3 sections ----------------------------------------------------------------------
+  //
+  // Version 3 keeps the version 2 header and sections unchanged, so a version 2 reader can still
+  // open the file. The extension header comes directly after the version 2 header and points to
+  // a table of additional sections. All offsets are from the start of the file.
+
+  static constexpr uint32_t kExtensionMagic = 0x33585343u;   // "CSX3"
+  static constexpr uint32_t kFillLevels = 2;                  // L1 data, memory (see FillLevel)
+  static constexpr uint32_t kUsedBytesBins = 65;              // 0 ... 64 used bytes
+
+  enum SectionType : uint32_t
+  {
+    kSectionCaptureInfo         = 1,   ///< One SerializedCaptureInfo.
+    kSectionNodeFills           = 2,   ///< SerializedNodeFill for each node with fills or L3 hits.
+    kSectionRipFillHistograms   = 3,   ///< SerializedRipFillHistogram for each RIP with fills.
+    kSectionInvalidInstructions = 4,   ///< SerializedInvalidInstruction: instructions the decoder did not know.
+    kSectionThreads             = 5,   ///< SerializedThread for each traced thread.
+  };
+
+  struct SerializedExtensionHeader
+  {
+    uint32_t m_Magic;
+    uint32_t m_SectionCount;
+    uint64_t m_SectionTableOffset;
+  };
+  static_assert(sizeof(SerializedExtensionHeader) == 16, "bump version if you're changing this");
+
+  struct SerializedSection
+  {
+    uint32_t m_Type;
+    uint32_t m_ElementSize;
+    uint64_t m_Offset;
+    uint64_t m_Count;
+  };
+  static_assert(sizeof(SerializedSection) == 24, "bump version if you're changing this");
+
+  /// Totals of one fill level. "Data" fills exclude instruction fetch and stack lines.
+  struct SerializedFillTotals
+  {
+    uint64_t m_Fills;                 ///< Data residencies (not stack, not code).
+    uint64_t m_UsedBytes;             ///< Sum of used bytes of the data residencies.
+    uint64_t m_WrittenBytes;
+    uint64_t m_UnusedPrefetches;      ///< Prefetched data lines with zero used bytes.
+    uint64_t m_StackFills;
+    uint64_t m_StackUsedBytes;
+    uint64_t m_CodeFills;
+    uint64_t m_EndedByEviction;       ///< All residencies (data, stack and code).
+    uint64_t m_EndedByInvalidation;
+    uint64_t m_EndedByFlush;
+    uint64_t m_UsedBytesHistogram[kUsedBytesBins];   ///< Data residencies by number of used bytes.
+  };
+  static_assert(sizeof(SerializedFillTotals) == 80 + 8 * kUsedBytesBins, "bump version if you're changing this");
+
+  struct SerializedCaptureInfo
+  {
+    uint32_t m_CachePreset;           ///< CachePreset
+    uint32_t m_LineSize;
+    uint32_t m_L1DSize, m_L1DWays;
+    uint32_t m_L1ISize, m_L1IWays;
+    uint32_t m_L2Size, m_L2Ways, m_L2CoresPerCache;
+    uint32_t m_L3Size, m_L3Ways, m_L3CoresPerCache;
+    uint64_t m_StartTime;             ///< Seconds since 1970.
+    uint64_t m_DurationMicroseconds;
+    uint64_t m_Instructions;
+    uint64_t m_InvalidInstructions;
+    uint64_t m_UnknownSizeOperands;
+    uint64_t m_BadAddresses;
+    uint64_t m_TooManyAccesses;
+    uint64_t m_Reads;
+    uint64_t m_Writes;
+    uint64_t m_Prefetches;
+    uint64_t m_StackReads;
+    uint64_t m_StackWrites;
+    uint64_t m_L3Hits;
+    SerializedFillTotals m_Levels[kFillLevels];
+  };
+
+  /// Fill statistics of one node (one RIP on one call stack).
+  struct SerializedNodeFill
+  {
+    uint32_t m_NodeIndex;             ///< Index into the version 2 stats array.
+    uint32_t m_L3Hits;                ///< Zen 2: accesses served by the L3 (counted as L2Hit in m_Stats).
+    uint64_t m_Fills[kFillLevels];
+    uint64_t m_UsedBytes[kFillLevels];
+    uint64_t m_WrittenBytes[kFillLevels];
+    uint32_t m_UnusedPrefetches[kFillLevels];
+    uint32_t m_StackFills[kFillLevels];
+  };
+  static_assert(sizeof(SerializedNodeFill) == 72, "bump version if you're changing this");
+
+  /// Data fills of one instruction address (all call stacks), by number of used bytes.
+  struct SerializedRipFillHistogram
+  {
+    uint64_t m_Rip;
+    uint32_t m_UsedBytes[kFillLevels][kUsedBytesBins];
+    uint32_t m_Padding;
+  };
+  static_assert(sizeof(SerializedRipFillHistogram) == 536, "bump version if you're changing this");
+
+  struct SerializedInvalidInstruction
+  {
+    uint64_t m_Rip;
+    uint64_t m_Count;
+    uint8_t  m_Bytes[16];
+  };
+  static_assert(sizeof(SerializedInvalidInstruction) == 32, "bump version if you're changing this");
+
+  struct SerializedThread
+  {
+    uint64_t m_ThreadId;
+    int32_t  m_Core;
+    uint32_t m_Padding;
+    uint64_t m_StackLow;
+    uint64_t m_StackHigh;
+    uint64_t m_Instructions;
+  };
+  static_assert(sizeof(SerializedThread) == 40, "bump version if you're changing this");
 
   template <typename T>
   const T* serializedOffset(const void* base, uint32_t offset)
@@ -115,6 +234,36 @@ namespace CacheSim
 
     const SerializedSymbol* GetSymbols() const { return serializedOffset<SerializedSymbol>(this, m_SymbolOffset); }
     uint32_t GetSymbolCount() const { return m_SymbolCount; }
+
+    /// Null for version 2 files.
+    const SerializedExtensionHeader* GetExtension() const
+    {
+      if (m_Version < 3)
+        return nullptr;
+      const SerializedExtensionHeader* ext = serializedOffset<SerializedExtensionHeader>(this, sizeof(SerializedHeader));
+      return ext->m_Magic == kExtensionMagic ? ext : nullptr;
+    }
+
+    /// Null when the file has no section of this type.
+    const SerializedSection* FindSection(uint32_t type) const
+    {
+      const SerializedExtensionHeader* ext = GetExtension();
+      if (!ext)
+        return nullptr;
+      const SerializedSection* table = reinterpret_cast<const SerializedSection*>(reinterpret_cast<const uint8_t*>(this) + ext->m_SectionTableOffset);
+      for (uint32_t i = 0; i < ext->m_SectionCount; ++i)
+      {
+        if (table[i].m_Type == type)
+          return &table[i];
+      }
+      return nullptr;
+    }
+
+    template <typename T>
+    const T* GetSectionData(const SerializedSection* section) const
+    {
+      return reinterpret_cast<const T*>(reinterpret_cast<const uint8_t*>(this) + section->m_Offset);
+    }
 
     const SerializedSymbol* FindSymbol(const uintptr_t rip) const
     {
