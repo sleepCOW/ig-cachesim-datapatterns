@@ -96,6 +96,27 @@ extern "C"
 
   /// Remove the exception handler machinery.
   IG_CACHESIM_API void CacheSimRemoveHandler(void);
+
+  /// Select the simulated CPU for the next captures: "jaguar" (default) or "zen2".
+  /// The environment variable CACHESIM_MODEL sets the same value at CacheSimInit.
+  /// Returns false for an unknown name.
+  IG_CACHESIM_API bool CacheSimSetCacheModel(const char* name);
+
+  /// Set where the next captures go. A path that ends with '/' or '\\' is a directory: the file
+  /// name is then <executable>_<time>.csim. Null or "" restores the default (current directory).
+  /// The environment variable CACHESIM_OUTPUT sets the same value at CacheSimInit.
+  IG_CACHESIM_API void CacheSimSetOutputFile(const char* path);
+
+  /// Path of the last capture file that CacheSimEndCapture wrote, or "" if there is none.
+  IG_CACHESIM_API const char* CacheSimGetLastCaptureFile(void);
+
+  /// Tracks an allocation for the memory view of the reports. Call it from the allocator of the
+  /// program after each allocation, also before the capture starts. `tag` names the kind of data
+  /// (for example "Particles"). CacheSim copies the text. Null means no tag.
+  IG_CACHESIM_API void CacheSimTrackAlloc(const void* ptr, uint64_t size, const char* tag);
+
+  /// Stops the tracking of an allocation. Call it before the memory goes back to the allocator.
+  IG_CACHESIM_API void CacheSimTrackFree(const void* ptr);
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -117,6 +138,12 @@ namespace CacheSim
     decltype(&CacheSimRemoveHandler) m_RemoveHandlerFn = nullptr;
     decltype(&CacheSimSetThreadCoreMapping) m_SetThreadCoreMapping = nullptr;
     decltype(&CacheSimGetCurrentThreadId) m_GetCurrentThreadId = nullptr;
+    // Optional: null with an older CacheSim library.
+    decltype(&CacheSimSetCacheModel) m_SetCacheModel = nullptr;
+    decltype(&CacheSimSetOutputFile) m_SetOutputFile = nullptr;
+    decltype(&CacheSimGetLastCaptureFile) m_GetLastCaptureFile = nullptr;
+    decltype(&CacheSimTrackAlloc) m_TrackAlloc = nullptr;
+    decltype(&CacheSimTrackFree) m_TrackFree = nullptr;
 
   public:
     DynamicLoader()
@@ -146,6 +173,11 @@ namespace CacheSim
         m_RemoveHandlerFn =       (decltype(&CacheSimRemoveHandler))        IG_GetFuncAddress(m_Module, "CacheSimRemoveHandler");
         m_SetThreadCoreMapping =  (decltype(&CacheSimSetThreadCoreMapping)) IG_GetFuncAddress(m_Module, "CacheSimSetThreadCoreMapping");
         m_GetCurrentThreadId =    (decltype(&CacheSimGetCurrentThreadId))   IG_GetFuncAddress(m_Module, "CacheSimGetCurrentThreadId");
+        m_SetCacheModel =         (decltype(&CacheSimSetCacheModel))        IG_GetFuncAddress(m_Module, "CacheSimSetCacheModel");
+        m_SetOutputFile =         (decltype(&CacheSimSetOutputFile))        IG_GetFuncAddress(m_Module, "CacheSimSetOutputFile");
+        m_GetLastCaptureFile =    (decltype(&CacheSimGetLastCaptureFile))   IG_GetFuncAddress(m_Module, "CacheSimGetLastCaptureFile");
+        m_TrackAlloc =            (decltype(&CacheSimTrackAlloc))           IG_GetFuncAddress(m_Module, "CacheSimTrackAlloc");
+        m_TrackFree =             (decltype(&CacheSimTrackFree))            IG_GetFuncAddress(m_Module, "CacheSimTrackFree");
 
         if (!(m_InitFn && m_StartCaptureFn && m_EndCaptureFn && m_RemoveHandlerFn && m_SetThreadCoreMapping && m_GetCurrentThreadId))
         {
@@ -190,6 +222,34 @@ namespace CacheSim
     inline uint64_t GetCurrentThreadId()
     {
       return m_GetCurrentThreadId();
+    }
+
+    inline bool SetCacheModel(const char* name)
+    {
+      return m_SetCacheModel ? m_SetCacheModel(name) : false;
+    }
+
+    inline void SetOutputFile(const char* path)
+    {
+      if (m_SetOutputFile)
+        m_SetOutputFile(path);
+    }
+
+    inline const char* GetLastCaptureFile()
+    {
+      return m_GetLastCaptureFile ? m_GetLastCaptureFile() : "";
+    }
+
+    inline void TrackAlloc(const void* ptr, uint64_t size, const char* tag)
+    {
+      if (m_TrackAlloc)
+        m_TrackAlloc(ptr, size, tag);
+    }
+
+    inline void TrackFree(const void* ptr)
+    {
+      if (m_TrackFree)
+        m_TrackFree(ptr);
     }
   };
 }

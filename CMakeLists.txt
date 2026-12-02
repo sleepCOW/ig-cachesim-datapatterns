@@ -23,17 +23,77 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-cmake_minimum_required(VERSION 4.0)
+cmake_minimum_required(VERSION 3.16)
 
-project(CacheSim VERSION 1.0 LANGUAGES C CXX)
+project(CacheSim VERSION 2.0 LANGUAGES C CXX)
 
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
+if (MSVC)
+  # Release builds also get PDB files: the reports need symbols and source lines.
+  add_compile_options($<$<CONFIG:Release>:/Zi>)
+  add_link_options($<$<CONFIG:Release>:/DEBUG> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
+endif ()
+
+option(CACHESIM_BUILD_UI "Build the Qt UI when Qt 5 is available" ON)
+option(CACHESIM_BUILD_TESTS "Build the unit tests (needs the googletest submodule)" ON)
+option(CACHESIM_BUILD_EXAMPLES "Build the example programs" ON)
+set(CACHESIM_RAYLIB_DIR "" CACHE PATH "Root of a raylib source tree. When set, the raylib examples are built.")
+
 add_subdirectory(udis86)
 add_subdirectory(CacheSim)
-#add_subdirectory(UI)
-add_subdirectory(UnitTest)
+add_subdirectory(Analysis)
+add_subdirectory(Tools)
 
-add_subdirectory(Examples)
+if (CACHESIM_BUILD_UI)
+  find_package(Qt5 COMPONENTS Widgets QUIET)
+  if (Qt5_FOUND)
+    add_subdirectory(UI)
+  else ()
+    message(STATUS "Qt 5 not found: CacheSimUI is not built")
+  endif ()
+endif ()
+
+enable_testing()
+
+if (CACHESIM_BUILD_TESTS)
+  if (EXISTS "${CMAKE_SOURCE_DIR}/googletest/googletest/src/gtest-all.cc")
+    add_subdirectory(UnitTest)
+    add_test(NAME UnitTests COMMAND CacheSimUnitTest)
+  else ()
+    message(STATUS "googletest submodule not found: unit tests are not built")
+  endif ()
+endif ()
+
+if (CACHESIM_BUILD_EXAMPLES)
+  add_subdirectory(Examples)
+
+  # Golden tests: capture the layout patterns and compare the utilization with the expected ranges.
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if (Python3_FOUND)
+    foreach (model jaguar zen2)
+      add_test(NAME LayoutPatterns_${model}
+        COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/Tools/golden_test.py"
+          $<TARGET_FILE:LayoutPatterns> $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden" ${model})
+      add_test(NAME EdgeCases_${model}
+        COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/Tools/golden_test.py"
+          $<TARGET_FILE:EdgeCases> $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden" ${model})
+    endforeach ()
+
+    # The swarm example exists only when CACHESIM_RAYLIB_DIR is set. Each layout gets its own work
+    # directory because the capture name comes from the program name and the model.
+    if (TARGET RaylibSwarm)
+      foreach (layout aos soa split)
+        add_test(NAME RaylibSwarm_${layout}
+          COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/Tools/golden_test.py"
+            $<TARGET_FILE:RaylibSwarm> $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden/swarm_${layout}" jaguar
+            --headless --layout ${layout} --frames 22 --capture-frame 20)
+      endforeach ()
+    endif ()
+  endif ()
+endif ()

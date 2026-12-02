@@ -1,0 +1,980 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CacheSim Report</title>
+<style>
+:root {
+  --bg: #f6f6f8; --panel: #ffffff; --panel2: #fafafb; --text: #1c1c21; --muted: #6b6b76; --border: #e3e3e8;
+  --accent: #3b63d6; --accent-soft: rgba(59, 99, 214, 0.12); --code: #f1f1f4; --shadow: 0 6px 24px rgba(20, 20, 40, 0.12);
+  --bad: #d64545; --mid: #e3a23b; --good: #2c9a58; --none: #b9b9c3;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #131316; --panel: #1c1c21; --panel2: #202026; --text: #ececf1; --muted: #9b9ba6; --border: #2d2d35;
+    --accent: #7d9bf3; --accent-soft: rgba(125, 155, 243, 0.16); --code: #25252c; --shadow: 0 6px 24px rgba(0, 0, 0, 0.45); --none: #4a4a55;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #131316; --panel: #1c1c21; --panel2: #202026; --text: #ececf1; --muted: #9b9ba6; --border: #2d2d35;
+  --accent: #7d9bf3; --accent-soft: rgba(125, 155, 243, 0.16); --code: #25252c; --shadow: 0 6px 24px rgba(0, 0, 0, 0.45); --none: #4a4a55;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--text); }
+body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, "SF Mono", monospace; font-size: 12.5px; }
+header { position: sticky; top: 0; z-index: 10; background: var(--panel); border-bottom: 1px solid var(--border); }
+.bar { display: flex; align-items: center; gap: 16px; padding: 12px 24px; flex-wrap: wrap; }
+.brand { display: flex; align-items: baseline; gap: 12px; min-width: 0; flex: 1; }
+.brand h1 { font-size: 18px; margin: 0; white-space: nowrap; }
+.brand .sub { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+nav { display: flex; gap: 4px; padding: 0 20px; overflow-x: auto; }
+nav button { border: 0; background: none; color: var(--muted); padding: 10px 12px; font: inherit; cursor: pointer; border-bottom: 2px solid transparent; white-space: nowrap; }
+nav button.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.tools { display: flex; gap: 8px; }
+.btn { border: 1px solid var(--border); background: var(--panel2); color: var(--text); border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+.btn:hover { border-color: var(--accent); }
+main { padding: 20px 24px 48px; max-width: 1500px; margin: 0 auto; }
+section[hidden] { display: none; }
+h2 { font-size: 16px; margin: 24px 0 10px; }
+h3 { font-size: 14px; margin: 18px 0 8px; }
+.muted { color: var(--muted); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; }
+.card .k { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+.card .v { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.card .d { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+.grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 900px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
+.warn { background: rgba(214, 69, 69, 0.12); border: 1px solid rgba(214, 69, 69, 0.4); border-radius: 10px; padding: 10px 12px; margin: 12px 0; }
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; font-variant-numeric: tabular-nums; vertical-align: middle; white-space: nowrap; }
+th { position: sticky; top: 0; background: var(--panel2); font-size: 12px; color: var(--muted); font-weight: 600; cursor: pointer; user-select: none; white-space: nowrap; }
+th.l, td.l { text-align: left; }
+tr.sel td { background: var(--accent-soft); }
+tbody tr { cursor: pointer; }
+tbody tr:hover td { background: var(--panel2); }
+td.name { max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+td.name .mod { color: var(--muted); font-size: 12px; margin-left: 6px; }
+.tablewrap { max-height: 560px; overflow: auto; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); }
+.util { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
+.util .track { width: 70px; height: 8px; border-radius: 4px; background: var(--code); overflow: hidden; }
+.util .fill { height: 100%; border-radius: 4px; }
+.strip { display: grid; grid-template-columns: repeat(32, 1fr); gap: 1px; width: 128px; height: 12px; }
+.strip i { display: block; border-radius: 1px; }
+.bytemap { display: grid; grid-template-columns: repeat(64, minmax(0, 1fr)); gap: 2px; margin-top: 6px; }
+.bytemap i { display: block; height: 28px; border-radius: 3px; background: var(--code); position: relative; }
+.bytemap-axis { display: grid; grid-template-columns: repeat(64, minmax(0, 1fr)); font-size: 10px; color: var(--muted); margin-top: 2px; }
+.search { width: 320px; max-width: 100%; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel); color: var(--text); font: inherit; }
+.row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.src { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; text-align: left; white-space: pre; max-width: 640px; overflow: hidden; text-overflow: ellipsis; }
+.path { font-size: 12.5px; text-align: left; white-space: normal; }
+.path span.sep { color: var(--muted); margin: 0 4px; }
+.legend { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+.legend .ramp { width: 160px; height: 10px; border-radius: 5px; background: linear-gradient(90deg, var(--bad), var(--mid), var(--good)); }
+#flamewrap { position: relative; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); overflow: hidden; }
+#flame { display: block; width: 100%; }
+.crumbs { font-size: 13px; margin-bottom: 8px; }
+.crumbs a { color: var(--accent); cursor: pointer; text-decoration: none; }
+.tooltip { position: fixed; z-index: 50; pointer-events: none; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; box-shadow: var(--shadow); font-size: 12px; max-width: 520px; }
+.tooltip b { display: block; margin-bottom: 4px; word-break: break-all; }
+.tooltip table td { border: 0; padding: 1px 6px; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; }
+.kv div:nth-child(odd) { color: var(--muted); }
+svg text { fill: var(--muted); font-size: 10px; }
+.empty { color: var(--muted); padding: 20px; text-align: center; }
+#memwrap { position: relative; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); overflow: auto; max-height: 640px; }
+#memcanvas { display: block; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.seq { width: 160px; height: 10px; border-radius: 5px; background: linear-gradient(90deg, #2c3e91, #2aa198, #f5c518, #e8553a); }
+dl.defs dt { font-weight: 600; margin-top: 10px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="brand"><h1>CacheSim Report</h1><span class="sub" id="subtitle"></span></div>
+    <div class="tools">
+      <button class="btn" id="copy-md" title="Copy a Markdown summary for a chat or a ticket">Copy summary</button>
+      <button class="btn" id="theme" title="Switch light and dark">Theme</button>
+    </div>
+  </div>
+  <nav id="tabs">
+    <button data-tab="overview" class="active">Overview</button>
+    <button data-tab="functions">Functions</button>
+    <button data-tab="calls">Per call</button>
+    <button data-tab="tree">Call tree</button>
+    <button data-tab="memory">Memory</button>
+    <button data-tab="defs">Definitions</button>
+  </nav>
+</header>
+<main>
+  <section id="overview"></section>
+  <section id="functions" hidden>
+    <div class="row">
+      <input class="search" id="fsearch" placeholder="Filter functions (part of the name)">
+      <label class="muted"><input type="radio" name="flevel" value="memory" checked> Memory fills</label>
+      <label class="muted"><input type="radio" name="flevel" value="l1"> L1 fills</label>
+      <span class="muted" id="fcount"></span>
+    </div>
+    <div class="tablewrap"><table id="ftable"><thead></thead><tbody></tbody></table></div>
+    <div id="fdetail"></div>
+  </section>
+  <section id="calls" hidden>
+    <div class="row">
+      <input class="search" id="csearch" placeholder="Filter functions (part of the name)">
+      <span class="muted" id="ccount"></span>
+    </div>
+    <p class="muted" style="margin-top:0">One call = from the first instruction after a CALL to the return. Lines = distinct data cache lines that the call touched, with its callees. Density = used bytes / (lines &times; 64). Does not depend on the cache model.</p>
+    <div class="tablewrap"><table id="ctable"><thead></thead><tbody></tbody></table></div>
+  </section>
+  <section id="tree" hidden>
+    <div class="row">
+      <label class="muted">Width:
+        <select id="tmetric" class="btn">
+          <option value="fetched">Fetched bytes</option>
+          <option value="wasted">Wasted bytes</option>
+          <option value="instructions">Instructions</option>
+        </select>
+      </label>
+      <label class="muted">Level:
+        <select id="tlevel" class="btn">
+          <option value="memory">Memory fills</option>
+          <option value="l1">L1 fills</option>
+        </select>
+      </label>
+      <div class="legend"><span>Utilization</span><span>0 %</span><span class="ramp"></span><span>100 %</span><span style="display:inline-block;width:12px;height:10px;border-radius:2px;background:var(--none)"></span><span>no fills</span></div>
+    </div>
+    <div class="crumbs" id="crumbs"></div>
+    <div id="flamewrap"><canvas id="flame"></canvas></div>
+    <p class="muted">Width shows the selected metric with callees. Color shows the utilization of the fills of the node and its callees. Click a node to zoom in.</p>
+  </section>
+  <section id="memory" hidden></section>
+  <section id="defs" hidden></section>
+</main>
+<div class="tooltip" id="tooltip" hidden></div>
+<script type="application/json" id="report-data">/*REPORT_DATA*/</script>
+<script>
+(function () {
+  "use strict";
+  var R = JSON.parse(document.getElementById("report-data").textContent);
+  var $ = function (id) { return document.getElementById(id); };
+
+  // ---- Formatting --------------------------------------------------------------------------------
+  function fmtCount(v) {
+    if (v == null) return "-";
+    if (v < 10000) return String(v);
+    if (v < 1e6) return (v / 1e3).toFixed(1) + " K";
+    if (v < 1e9) return (v / 1e6).toFixed(1) + " M";
+    return (v / 1e9).toFixed(1) + " G";
+  }
+  function fmtBytes(v) {
+    if (v == null) return "-";
+    if (v < 10000) return v + " B";
+    if (v < 1e6) return (v / 1e3).toFixed(1) + " KB";
+    if (v < 1e9) return (v / 1e6).toFixed(1) + " MB";
+    return (v / 1e9).toFixed(2) + " GB";
+  }
+  function fmtPct(f, d) { return (f * 100).toFixed(d == null ? 1 : d) + " %"; }
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  // Short label: the anonymous namespace prefix adds no information in a list.
+  function label(name) { return String(name).replace(/`anonymous namespace'::/g, ""); }
+  function baseName(p) { var i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")); return i < 0 ? p : p.slice(i + 1); }
+
+  // Red (0 %) to amber (50 %) to green (100 %).
+  function utilColor(u, alpha) {
+    var stops = [[0, [214, 69, 69]], [0.5, [227, 162, 59]], [1, [44, 154, 88]]];
+    u = Math.max(0, Math.min(1, u));
+    var i = u < 0.5 ? 0 : 1, a = stops[i], b = stops[i + 1], t = (u - a[0]) / (b[0] - a[0]);
+    var c = [0, 1, 2].map(function (k) { return Math.round(a[1][k] + (b[1][k] - a[1][k]) * t); });
+    return "rgba(" + c[0] + "," + c[1] + "," + c[2] + "," + (alpha == null ? 1 : alpha) + ")";
+  }
+  function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+  function utilCell(u, fills) {
+    if (!fills) return "<span class=\"muted\">-</span>";
+    return "<div class=\"util\"><span>" + fmtPct(u) + "</span><span class=\"track\"><span class=\"fill\" style=\"display:block;width:" +
+      Math.max(2, u * 100).toFixed(1) + "%;background:" + utilColor(u) + "\"></span></span></div>";
+  }
+
+  // ---- Tooltip -------------------------------------------------------------------------------------
+  var tip = $("tooltip");
+  function showTip(html, x, y) {
+    tip.innerHTML = html;
+    tip.hidden = false;
+    var w = tip.offsetWidth, h = tip.offsetHeight;
+    var left = x + 14, top = y + 14;
+    if (left + w > window.innerWidth - 8) left = x - w - 14;
+    if (top + h > window.innerHeight - 8) top = y - h - 14;
+    tip.style.left = Math.max(8, left) + "px";
+    tip.style.top = Math.max(8, top) + "px";
+  }
+  function hideTip() { tip.hidden = true; }
+
+  // ---- Charts --------------------------------------------------------------------------------------
+  function histogramSvg(bins, title, opts) {
+    opts = opts || {};
+    var xlabel = opts.xlabel || "used bytes per fill";
+    var tick = opts.tick || function (t) { return t; };
+    var what = opts.what || "fills";
+    var describe = opts.describe || function (i) { return i + " bytes used"; };
+    var total = bins.reduce(function (a, b) { return a + b; }, 0);
+    if (!total) return "<div class=\"empty\">No " + what + ".</div>";
+    var W = 660, H = 170, pad = 28, bw = (W - pad * 2) / 65, max = 0;
+    bins.forEach(function (b) { max = Math.max(max, b / total); });
+    var s = "<svg viewBox=\"0 0 " + W + " " + H + "\" width=\"100%\" role=\"img\" aria-label=\"" + esc(title) + "\">";
+    for (var g = 0; g <= 4; g++) {
+      var gy = H - pad - (H - pad * 2) * g / 4;
+      s += "<line x1=\"" + pad + "\" x2=\"" + (W - pad) + "\" y1=\"" + gy + "\" y2=\"" + gy + "\" style=\"stroke:var(--border)\"/>";
+      s += "<text x=\"" + (pad - 4) + "\" y=\"" + (gy + 3) + "\" text-anchor=\"end\">" + (max * g / 4 * 100).toFixed(0) + "%</text>";
+    }
+    bins.forEach(function (b, i) {
+      if (!b) return;
+      var share = b / total, h = (H - pad * 2) * share / max, x = pad + i * bw;
+      s += "<rect x=\"" + (x + 0.5).toFixed(1) + "\" y=\"" + (H - pad - h).toFixed(1) + "\" width=\"" + Math.max(1, bw - 1).toFixed(1) + "\" height=\"" +
+        Math.max(1, h).toFixed(1) + "\" fill=\"" + utilColor(i / 64) + "\"><title>" + describe(i) + ": " + fmtCount(b) + " " + what + " (" + fmtPct(share) + ")</title></rect>";
+    });
+    [0, 8, 16, 24, 32, 40, 48, 56, 64].forEach(function (t) {
+      s += "<text x=\"" + (pad + t * bw + bw / 2) + "\" y=\"" + (H - pad + 14) + "\" text-anchor=\"middle\">" + tick(t) + "</text>";
+    });
+    s += "<text x=\"" + (W / 2) + "\" y=\"" + (H - 2) + "\" text-anchor=\"middle\">" + esc(xlabel) + "</text>";
+    return s + "</svg>";
+  }
+
+  function shade(v) {
+    return v > 0 ? "color-mix(in srgb, var(--accent) " + Math.round(15 + 85 * v) + "%, transparent)" : "var(--code)";
+  }
+
+  function byteMap(shares) {
+    var s = "<div class=\"bytemap\">";
+    for (var i = 0; i < 64; i++) {
+      var v = shares[i] || 0;
+      s += "<i title=\"byte " + i + ": used by " + fmtPct(v) + " of fills\" style=\"background:" + shade(v) + "\"></i>";
+    }
+    s += "</div><div class=\"bytemap-axis\">";
+    for (var k = 0; k < 64; k++) s += "<span>" + (k % 8 === 0 ? k : "") + "</span>";
+    return s + "</div>";
+  }
+
+  function byteStrip(shares) {
+    if (!shares) return "";
+    var s = "<span class=\"strip\" title=\"Bytes used in a fetched line\">";
+    for (var i = 0; i < 64; i += 2) {
+      var v = Math.max(shares[i] || 0, shares[i + 1] || 0);
+      s += "<i style=\"background:" + shade(v) + "\"></i>";
+    }
+    return s + "</span>";
+  }
+
+  function card(k, v, d) {
+    return "<div class=\"card\"><div class=\"k\">" + esc(k) + "</div><div class=\"v\">" + v + "</div>" + (d ? "<div class=\"d\">" + d + "</div>" : "") + "</div>";
+  }
+
+  // ---- Header --------------------------------------------------------------------------------------
+  var cap = R.capture;
+  // Fills that a write of another core ended exist only in captures with more than one traced core.
+  var hasSharing = !!(R.totals && R.totals.l1 && R.totals.l1.invalidated_fills);
+  $("subtitle").textContent = baseName(cap.file) + "  ·  " + cap.model + "  ·  " + fmtCount(cap.instructions) + " instructions" +
+    (cap.duration_seconds != null ? "  ·  " + cap.duration_seconds.toFixed(1) + " s" : "");
+  document.title = "CacheSim " + baseName(cap.file);
+
+  // ---- Overview ------------------------------------------------------------------------------------
+  function renderOverview() {
+    var mem = R.totals.memory, l1 = R.totals.l1, d = mem.used_bytes_per_fill;
+    var h = "";
+    if (!cap.has_fill_data) h += "<div class=\"warn\">This capture has no fill data (format version " + cap.format_version + "). Only legacy counters are available.</div>";
+    if (cap.decoder && cap.decoder.unknown_instructions)
+      h += "<div class=\"warn\">" + fmtCount(cap.decoder.unknown_instructions) + " instructions were not decoded (" + fmtPct(1 - cap.decoder.coverage, 3) +
+        "). Their memory accesses are missing from all numbers.</div>";
+    h += "<h2>Data fetched from memory</h2><div class=\"cards\">";
+    h += card("Utilization", "<span style=\"color:" + utilColor(mem.utilization) + "\">" + fmtPct(mem.utilization) + "</span>", "used / fetched bytes");
+    h += card("Wasted", fmtBytes(mem.wasted_bytes), "fetched, never used");
+    h += card("Fetched", fmtBytes(mem.fetched_bytes), fmtCount(mem.fills) + " fills of 64 B");
+    h += card("Used", fmtBytes(mem.used_bytes), "written " + fmtBytes(mem.written_bytes));
+    h += card("Used bytes per fill", d.count ? d.p50 + " <span class=\"muted\" style=\"font-size:13px\">median</span>" : "-", d.count ? "mode " + d.mode + ", p90 " + d.p90 + ", mean " + d.mean.toFixed(1) : "");
+    h += card("L1 utilization", fmtPct(l1.utilization), fmtCount(l1.fills) + " L1 fills");
+    h += card("Unused prefetches", fmtCount(mem.unused_prefetches), "prefetched, never used");
+    h += card("Instructions", fmtCount(cap.instructions), (cap.threads ? cap.threads.length : 0) + " threads");
+    h += "</div>";
+    if (M) {
+      var topRegion = M.regions.slice().sort(function (a, b) { return (b.reads + b.writes) - (a.reads + a.writes); })[0];
+      h += "<h2>Memory</h2><div class=\"cards\">";
+      h += card("Touched pages", fmtCount(M.touched_pages), fmtBytes(M.touched_pages * 4096) + " of address space");
+      h += card("Touched bytes", fmtBytes(M.touched_bytes), "bytes that any access used");
+      h += card("Owners", fmtCount(M.regions.length), topRegion ? "busiest: " + esc(topRegion.name) : "");
+      h += "</div>";
+    }
+    if (R.totals.calls) {
+      var tc = R.totals.calls;
+      h += "<h2>Calls</h2><div class=\"cards\">";
+      h += card("Complete calls", fmtCount(tc.complete), fmtCount(tc.partial) + " partial");
+      h += card("Density of calls", fmtPct(tc.density), "used / touched bytes, all calls");
+      h += card("Call paths", fmtCount(tc.paths), "max depth " + tc.max_depth);
+      h += card("Return mismatches", fmtCount(tc.return_mismatches), "longjmp or unwinding");
+      h += "</div>";
+    }
+    if (hasSharing) {
+      var lost = R.functions.filter(function (f) { return f.l1.invalidated_fills; })
+        .sort(function (a, b) { return b.l1.invalidated_fills - a.l1.invalidated_fills; }).slice(0, 5);
+      h += "<h2>Sharing between cores</h2><div class=\"panel\"><div class=\"muted\" style=\"margin-bottom:8px\">" + fmtCount(l1.invalidated_fills) + " of " +
+        fmtCount(l1.fills) + " L1 data fills ended because another core wrote the line. Few used bytes per fill: the cores write different bytes of one line " +
+        "(false sharing). Many: they share the data.</div><table><thead><tr><th class=\"l\">Function</th><th>Lost fills</th><th>Of its L1 fills</th><th>Used B p50</th></tr></thead><tbody>";
+      lost.forEach(function (f) {
+        var d = f.l1.used_bytes_per_fill;
+        h += "<tr data-fn=\"" + R.functions.indexOf(f) + "\"><td class=\"l name\" title=\"" + esc(f.name) + "\">" + esc(label(f.name)) + "</td><td>" +
+          fmtCount(f.l1.invalidated_fills) + "</td><td>" + fmtPct(f.l1.invalidated_fills / f.l1.fills) + "</td><td>" + (d && d.count ? d.p50 : "-") + "</td></tr>";
+      });
+      h += "</tbody></table></div>";
+    }
+
+    h += "<div class=\"grid2\"><div><h2>Used bytes per memory fill</h2><div class=\"panel\">" + histogramSvg(mem.used_bytes_histogram || [], "Used bytes per memory fill") +
+      "</div></div><div><h2>Top functions by wasted bytes</h2><div class=\"panel\">" + topBars() + "</div></div></div>";
+
+    h += "<h2>Capture</h2><div class=\"panel kv\">";
+    var kv = [["File", esc(cap.file)], ["Model", esc(cap.model) + (cap.cache ? " (L1D " + cap.cache.l1d.bytes / 1024 + " KB, L2 " + fmtBytes(cap.cache.l2.bytes) +
+      (cap.cache.l3 ? ", L3 " + fmtBytes(cap.cache.l3.bytes) : "") + ")" : "")], ["Start", esc(cap.start_time || "-")],
+      ["Duration", cap.duration_seconds != null ? cap.duration_seconds.toFixed(2) + " s" : "-"]];
+    if (cap.decoder) kv.push(["Decoder coverage", fmtPct(cap.decoder.coverage, 3) + ", " + cap.decoder.operands_without_size + " operands without size, " + cap.decoder.bad_addresses + " bad addresses"]);
+    if (cap.accesses) kv.push(["Accesses", fmtCount(cap.accesses.reads) + " reads, " + fmtCount(cap.accesses.writes) + " writes, " + fmtCount(cap.accesses.stack_reads + cap.accesses.stack_writes) + " on the stack, " + fmtCount(cap.accesses.prefetches) + " prefetches"]);
+    (cap.threads || []).forEach(function (t) { kv.push(["Thread " + t.id, "core " + t.core + ", " + fmtCount(t.instructions) + " instructions"]); });
+    kv.forEach(function (p) { h += "<div>" + p[0] + "</div><div>" + p[1] + "</div>"; });
+    h += "</div>";
+    $("overview").innerHTML = h;
+    Array.prototype.forEach.call(document.querySelectorAll("#overview [data-fn]"), function (el) {
+      el.addEventListener("click", function () { selectFunction(+el.getAttribute("data-fn"), true); });
+    });
+  }
+
+  function topBars() {
+    var list = R.functions.filter(function (f) { return f.memory.fills; }).slice(0, 12);
+    if (!list.length) return "<div class=\"empty\">No fills.</div>";
+    var max = list[0].memory.wasted_bytes || 1, s = "<table><tbody>";
+    list.forEach(function (f) {
+      var idx = R.functions.indexOf(f);
+      s += "<tr data-fn=\"" + idx + "\"><td class=\"l name\" title=\"" + esc(f.name) + "\">" + esc(label(f.name)) + "</td><td style=\"width:45%\"><div style=\"display:flex;align-items:center;gap:8px\">" +
+        "<div style=\"flex:1;background:var(--code);border-radius:4px;height:10px;overflow:hidden\"><div style=\"height:100%;width:" + (100 * f.memory.wasted_bytes / max).toFixed(1) +
+        "%;background:" + utilColor(f.memory.utilization) + "\"></div></div><span style=\"min-width:70px\">" + fmtBytes(f.memory.wasted_bytes) + "</span></div></td><td>" + fmtPct(f.memory.utilization) + "</td></tr>";
+    });
+    return s + "</tbody></table>";
+  }
+
+  // ---- Functions -----------------------------------------------------------------------------------
+  var fstate = { level: "memory", sort: "wasted", desc: true, filter: "", selected: -1, shown: 300 };
+  var columns = [
+    { key: "name", title: "Function", cls: "l" },
+    { key: "fills", title: "Fills" },
+    { key: "util", title: "Utilization" },
+    { key: "wasted", title: "Wasted" },
+    { key: "p50", title: "Used B p50" },
+    { key: "mode", title: "Mode" },
+    { key: "instructions", title: "Instructions" },
+    { key: "misses", title: "L2 misses" },
+    { key: "calls", title: "Calls" },
+    { key: "cdensity", title: "Density/call" },
+    { key: "strip", title: "Bytes in line", cls: "l", nosort: true }
+  ];
+  if (hasSharing) columns.splice(8, 0, { key: "lost", title: "Lost to writes" });
+  function fvalue(f, key) {
+    var L = f[fstate.level];
+    switch (key) {
+      case "name": return f.name.toLowerCase();
+      case "fills": return L.fills;
+      case "util": return L.fills ? L.utilization : -1;
+      case "wasted": return L.wasted_bytes;
+      case "p50": return L.used_bytes_per_fill ? L.used_bytes_per_fill.p50 : -1;
+      case "mode": return L.used_bytes_per_fill ? L.used_bytes_per_fill.mode : -1;
+      case "instructions": return f.instructions;
+      case "misses": return f.l2_data_misses;
+      case "lost": return L.invalidated_fills || 0;
+      case "calls": return f.calls ? f.calls.calls : 0;
+      case "cdensity": return f.calls && f.calls.calls ? f.calls.density : -1;
+    }
+    return 0;
+  }
+  function renderFunctionTable() {
+    var head = "<tr>" + columns.map(function (c) {
+      var arrow = fstate.sort === c.key ? (fstate.desc ? " ▾" : " ▴") : "";
+      return "<th class=\"" + (c.cls || "") + "\" data-key=\"" + c.key + "\">" + c.title + arrow + "</th>";
+    }).join("") + "</tr>";
+    $("ftable").tHead.innerHTML = head;
+    var rows = [];
+    R.functions.forEach(function (f, i) {
+      if (fstate.filter && f.name.toLowerCase().indexOf(fstate.filter) < 0) return;
+      rows.push(i);
+    });
+    rows.sort(function (a, b) {
+      var va = fvalue(R.functions[a], fstate.sort), vb = fvalue(R.functions[b], fstate.sort);
+      if (va < vb) return fstate.desc ? 1 : -1;
+      if (va > vb) return fstate.desc ? -1 : 1;
+      return 0;
+    });
+    $("fcount").textContent = rows.length + " functions";
+    var html = "";
+    rows.slice(0, fstate.shown).forEach(function (i) {
+      var f = R.functions[i], L = f[fstate.level], d = L.used_bytes_per_fill;
+      html += "<tr data-fn=\"" + i + "\"" + (i === fstate.selected ? " class=\"sel\"" : "") + "><td class=\"l name\" title=\"" + esc(f.name) + "\">" + esc(label(f.name)) +
+        "<span class=\"mod\">" + esc(f.module) + "</span></td><td>" + fmtCount(L.fills) + "</td><td>" + utilCell(L.utilization, L.fills) + "</td><td>" +
+        fmtBytes(L.wasted_bytes) + "</td><td>" + (d && d.count ? d.p50 : "-") + "</td><td>" + (d && d.count ? d.mode : "-") + "</td><td>" + fmtCount(f.instructions) +
+        "</td><td>" + fmtCount(f.l2_data_misses) + (hasSharing ? "</td><td>" + fmtCount(L.invalidated_fills || 0) : "") +
+        "</td><td>" + (f.calls ? fmtCount(f.calls.calls) : "-") + "</td><td>" +
+        (f.calls && f.calls.calls ? utilCell(f.calls.density, f.calls.calls) : "<span class=\"muted\">-</span>") + "</td><td class=\"l\">" + byteStrip(f.byte_use) + "</td></tr>";
+    });
+    if (rows.length > fstate.shown)
+      html += "<tr id=\"more\"><td class=\"l\" colspan=\"" + columns.length + "\"><a style=\"color:var(--accent);cursor:pointer\">Show " + Math.min(300, rows.length - fstate.shown) + " more</a></td></tr>";
+    $("ftable").tBodies[0].innerHTML = html;
+  }
+  $("ftable").addEventListener("click", function (e) {
+    var th = e.target.closest("th");
+    if (th && th.getAttribute("data-key")) {
+      var key = th.getAttribute("data-key");
+      if (key === "strip") return;
+      if (fstate.sort === key) fstate.desc = !fstate.desc; else { fstate.sort = key; fstate.desc = key !== "name" && key !== "util"; }
+      renderFunctionTable();
+      return;
+    }
+    if (e.target.closest("#more")) { fstate.shown += 300; renderFunctionTable(); return; }
+    var tr = e.target.closest("tr[data-fn]");
+    if (tr) selectFunction(+tr.getAttribute("data-fn"), false);
+  });
+  $("fsearch").addEventListener("input", function () { fstate.filter = this.value.toLowerCase(); fstate.shown = 300; renderFunctionTable(); });
+  Array.prototype.forEach.call(document.querySelectorAll("input[name=flevel]"), function (r) {
+    r.addEventListener("change", function () { fstate.level = this.value; renderFunctionTable(); if (fstate.selected >= 0) renderDetail(fstate.selected); });
+  });
+
+  function selectFunction(i, switchTab) {
+    fstate.selected = i;
+    if (switchTab) showTab("functions");
+    renderFunctionTable();
+    renderDetail(i);
+    if (switchTab) $("fdetail").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function statCards(L) {
+    var d = L.used_bytes_per_fill || {};
+    return "<div class=\"cards\">" +
+      card("Utilization", "<span style=\"color:" + utilColor(L.utilization) + "\">" + (L.fills ? fmtPct(L.utilization) : "-") + "</span>", fmtBytes(L.used_bytes) + " of " + fmtBytes(L.fetched_bytes)) +
+      card("Wasted", fmtBytes(L.wasted_bytes), fmtCount(L.fills) + " fills") +
+      card("Used bytes per fill", d.count ? d.p50 + " <span class=\"muted\" style=\"font-size:13px\">median</span>" : "-",
+        d.count ? "min " + d.min + ", p10 " + d.p10 + ", p90 " + d.p90 + ", max " + d.max + ", mode " + d.mode : "") +
+      card("Written", fmtBytes(L.written_bytes), "of the used bytes") +
+      card("Unused prefetches", fmtCount(L.unused_prefetches), "stack fills " + fmtCount(L.stack_fills)) +
+      (L.invalidated_fills ? card("Lost to other cores", fmtCount(L.invalidated_fills), fmtPct(L.invalidated_fills / L.fills) + " of the fills ended by a write of another core") : "") +
+      "</div>";
+  }
+
+  function renderDetail(i) {
+    var f = R.functions[i], L = f[fstate.level];
+    var h = "<h2>" + esc(f.name) + "</h2><div class=\"muted\">" + esc(f.module) + (f.file ? " · " + esc(f.file) + ":" + f.line : "") +
+      " · " + fmtCount(f.instructions) + " instructions" + (f.distinct_instructions ? " (" + f.distinct_instructions + " distinct)" : "") + "</div>";
+    h += "<h3>" + (fstate.level === "memory" ? "Memory fills" : "L1 fills") + "</h3>" + statCards(L);
+    if (!f.histogram_memory) {
+      h += "<p class=\"muted\">This function is outside the detailed part of the report. Run <code>CacheSimReport &lt;capture&gt; function \"" + esc(f.name) + "\"</code> for details.</p>";
+      $("fdetail").innerHTML = h;
+      return;
+    }
+    h += callSection(f);
+    h += "<div class=\"grid2\"><div><h3>Used bytes per fill</h3><div class=\"panel\">" + histogramSvg(fstate.level === "memory" ? f.histogram_memory : f.histogram_l1, "Used bytes per fill") +
+      "</div></div><div><h3>Bytes used in a fetched line (memory fills)</h3><div class=\"panel\">" + byteMap(f.byte_use || []) +
+      "<p class=\"muted\" style=\"margin:8px 0 0\">Each cell is one byte offset of a 64-byte line. Darker = used by more fills. For 64-byte aligned structs this is a field map.</p></div></div></div>";
+
+    h += "<h3>Source lines by wasted bytes</h3>";
+    if (f.lines && f.lines.length) {
+      h += "<div class=\"tablewrap\" style=\"max-height:380px\"><table><thead><tr><th>Line</th><th>Fills</th><th>Utilization</th><th>Wasted</th><th>Instructions</th><th class=\"l\">Source</th></tr></thead><tbody>";
+      f.lines.forEach(function (ln) {
+        h += "<tr><td>" + ln.line + "</td><td>" + fmtCount(ln.fills) + "</td><td>" + utilCell(ln.utilization, ln.fills) + "</td><td>" + fmtBytes(ln.wasted_bytes) +
+          "</td><td>" + fmtCount(ln.instructions) + "</td><td class=\"src\" title=\"" + esc(ln.source) + "\">" + esc(ln.source || "") + "</td></tr>";
+      });
+      h += "</tbody></table></div>";
+    } else {
+      h += "<div class=\"empty\">No line information.</div>";
+    }
+
+    h += "<h3>Call paths</h3>";
+    if (f.call_paths && f.call_paths.length) {
+      h += "<div class=\"tablewrap\" style=\"max-height:320px\"><table><thead><tr><th>Wasted</th><th>Utilization</th><th>Instructions</th><th class=\"l\">Path</th></tr></thead><tbody>";
+      f.call_paths.forEach(function (p) {
+        var path = shortPath(p.path).map(function (n) { return esc(label(n)); }).join("<span class=\"sep\">›</span>");
+        h += "<tr><td>" + fmtBytes(p.wasted_bytes) + "</td><td>" + utilCell(p.utilization, p.fills) + "</td><td>" + fmtCount(p.instructions) + "</td><td class=\"l path\">" + path + "</td></tr>";
+      });
+      h += "</tbody></table></div>";
+    }
+    $("fdetail").innerHTML = h;
+  }
+
+  var entryFrames = { "RtlUserThreadStart": 1, "BaseThreadInitThunk": 1, "__scrt_common_main_seh": 1, "invoke_main": 1, "mainCRTStartup": 1,
+    "wmainCRTStartup": 1, "WinMainCRTStartup": 1, "wWinMainCRTStartup": 1, "thread_start<unsigned int (__cdecl*)(void *),1>": 1 };
+  function shortPath(path) {
+    var i = 0;
+    while (i < path.length - 1 && entryFrames[path[i]]) i++;
+    return path.slice(i);
+  }
+
+  // ---- Per call ------------------------------------------------------------------------------------
+  function fmtLines(v) { return v >= 100 ? fmtCount(Math.round(v)) : v.toFixed(1); }
+  function pct64(v) { return fmtPct(v, 0); }
+
+  function callSection(f) {
+    var c = f.calls_detail || f.calls;
+    if (!c) return "";
+    var d = c.density_per_call || {};
+    var h = "<h3>Per call</h3><div class=\"cards\">" +
+      card("Calls", fmtCount(c.calls), c.partial_calls ? fmtCount(c.partial_calls) + " partial (not in the statistics)" : "complete calls") +
+      card("Lines per call", c.calls ? fmtLines(c.lines_per_call) : "-", "max " + fmtCount(c.max_lines_per_call) + ", with callees") +
+      card("Density", c.calls ? "<span style=\"color:" + utilColor(c.density) + "\">" + fmtPct(c.density) + "</span>" : "-", "used / touched bytes, all calls") +
+      card("Density per call", d.count ? pct64(d.p50) + " <span class=\"muted\" style=\"font-size:13px\">median</span>" : "-",
+        d.count ? "p10 " + pct64(d.p10) + ", p90 " + pct64(d.p90) + ", min " + pct64(d.min) + ", max " + pct64(d.max) : "") +
+      card("Own density", c.calls ? fmtPct(c.self_density) : "-", "own instructions, no callees") +
+      card("Unused per call", fmtBytes(Math.round(c.unused_bytes_per_call || 0)), "in touched lines") +
+      "</div>";
+    if (c.density_histogram) {
+      h += "<div class=\"grid2\"><div><h3>Calls by density</h3><div class=\"panel\">" +
+        histogramSvg(c.density_histogram, "Calls by density", { xlabel: "density of one call (with callees)", what: "calls",
+          tick: function (t) { return Math.round(t * 100 / 64) + "%"; }, describe: function (i) { return "density " + Math.round(i * 100 / 64) + " %"; } }) +
+        "</div></div><div><h3>Calls by lines touched</h3><div class=\"panel\">" + linesBars(c.lines_log2_histogram) + "</div></div></div>";
+    }
+    return h;
+  }
+
+  function linesBars(bins) {
+    var total = (bins || []).reduce(function (a, b) { return a + b; }, 0);
+    if (!total) return "<div class=\"empty\">No calls.</div>";
+    var max = Math.max.apply(null, bins), s = "<table><tbody>";
+    bins.forEach(function (b, k) {
+      if (!b) return;
+      var label = k === 0 ? "0" : k === 1 ? "1" : Math.pow(2, k - 1) + " - " + (Math.pow(2, k) - 1);
+      s += "<tr><td class=\"l\" style=\"width:140px\">" + label + " lines</td><td><div style=\"background:var(--code);border-radius:4px;height:10px\"><div style=\"height:100%;width:" +
+        (100 * b / max).toFixed(1) + "%;background:var(--accent);border-radius:4px\"></div></div></td><td style=\"width:120px\">" + fmtCount(b) + " (" + fmtPct(b / total, 0) + ")</td></tr>";
+    });
+    return s + "</tbody></table>";
+  }
+
+  var cstate = { sort: "unused", desc: true, filter: "" };
+  var ccolumns = [
+    { key: "name", title: "Function", cls: "l" },
+    { key: "calls", title: "Calls" },
+    { key: "lines", title: "Lines/call" },
+    { key: "density", title: "Density" },
+    { key: "p10", title: "p10" },
+    { key: "p50", title: "p50" },
+    { key: "p90", title: "p90" },
+    { key: "self", title: "Own density" },
+    { key: "unusedcall", title: "Unused/call" },
+    { key: "unused", title: "Unused total" }
+  ];
+  function cvalue(f, key) {
+    var c = f.calls, d = c.density_per_call || {};
+    switch (key) {
+      case "name": return f.name.toLowerCase();
+      case "calls": return c.calls;
+      case "lines": return c.lines_per_call;
+      case "density": return c.density;
+      case "p10": return d.count ? d.p10 : -1;
+      case "p50": return d.count ? d.p50 : -1;
+      case "p90": return d.count ? d.p90 : -1;
+      case "self": return c.self_density;
+      case "unusedcall": return c.unused_bytes_per_call;
+      case "unused": return c.unused_bytes;
+    }
+    return 0;
+  }
+  function renderCallTable() {
+    $("ctable").tHead.innerHTML = "<tr>" + ccolumns.map(function (c) {
+      var arrow = cstate.sort === c.key ? (cstate.desc ? " \u25be" : " \u25b4") : "";
+      return "<th class=\"" + (c.cls || "") + "\" data-key=\"" + c.key + "\">" + c.title + arrow + "</th>";
+    }).join("") + "</tr>";
+    var rows = [];
+    R.functions.forEach(function (f, i) {
+      if (!f.calls || !f.calls.calls) return;
+      if (cstate.filter && f.name.toLowerCase().indexOf(cstate.filter) < 0) return;
+      rows.push(i);
+    });
+    rows.sort(function (a, b) {
+      var va = cvalue(R.functions[a], cstate.sort), vb = cvalue(R.functions[b], cstate.sort);
+      if (va < vb) return cstate.desc ? 1 : -1;
+      if (va > vb) return cstate.desc ? -1 : 1;
+      return 0;
+    });
+    $("ccount").textContent = rows.length + " functions with complete calls";
+    var html = "";
+    rows.slice(0, 500).forEach(function (i) {
+      var f = R.functions[i], c = f.calls, d = c.density_per_call || {};
+      html += "<tr data-fn=\"" + i + "\"><td class=\"l name\" title=\"" + esc(f.name) + "\">" + esc(label(f.name)) + "<span class=\"mod\">" + esc(f.module) + "</span></td><td>" +
+        fmtCount(c.calls) + "</td><td>" + fmtLines(c.lines_per_call) + "</td><td>" + utilCell(c.density, c.calls) + "</td><td>" + (d.count ? pct64(d.p10) : "-") + "</td><td>" +
+        (d.count ? pct64(d.p50) : "-") + "</td><td>" + (d.count ? pct64(d.p90) : "-") + "</td><td>" + fmtPct(c.self_density) + "</td><td>" + fmtBytes(Math.round(c.unused_bytes_per_call)) +
+        "</td><td>" + fmtBytes(c.unused_bytes) + "</td></tr>";
+    });
+    if (!rows.length) html = "<tr><td class=\"l\" colspan=\"10\"><div class=\"empty\">No per-call data. Captures from this version of CacheSim have it.</div></td></tr>";
+    $("ctable").tBodies[0].innerHTML = html;
+  }
+  $("ctable").addEventListener("click", function (e) {
+    var th = e.target.closest("th");
+    if (th && th.getAttribute("data-key")) {
+      var key = th.getAttribute("data-key");
+      if (cstate.sort === key) cstate.desc = !cstate.desc; else { cstate.sort = key; cstate.desc = key !== "name" && ["density", "p10", "p50", "p90", "self"].indexOf(key) < 0; }
+      renderCallTable();
+      return;
+    }
+    var tr = e.target.closest("tr[data-fn]");
+    if (tr) selectFunction(+tr.getAttribute("data-fn"), true);
+  });
+  $("csearch").addEventListener("input", function () { cstate.filter = this.value.toLowerCase(); renderCallTable(); });
+
+  // ---- Call tree (flame graph) -------------------------------------------------------------------
+  var tstate = { metric: "fetched", level: "memory", root: R.tree, stack: [] };
+  var canvas = $("flame"), ctx = canvas.getContext("2d"), rects = [];
+  var ROW = 22;
+
+  function nodeLevel(n) { var a = n[tstate.level] || [0, 0, 0, 0]; return { fills: a[0], used: a[1], selfFills: a[2], selfUsed: a[3] }; }
+  function nodeValue(n) {
+    var L = nodeLevel(n);
+    if (tstate.metric === "instructions") return n.instructions;
+    if (tstate.metric === "wasted") return L.fills * 64 - L.used;
+    return L.fills * 64;
+  }
+  function depthOf(n) {
+    var d = 0;
+    (n.children || []).forEach(function (c) { d = Math.max(d, depthOf(c)); });
+    return d + 1;
+  }
+  function layout(n, x, w, depth) {
+    rects.push({ n: n, x: x, y: depth * ROW, w: w });
+    var total = nodeValue(n);
+    if (!total || w < 1) return;
+    var cx = x;
+    (n.children || []).slice().sort(function (a, b) { return nodeValue(b) - nodeValue(a); }).forEach(function (c) {
+      var cw = w * nodeValue(c) / total;
+      if (cw >= 0.5) layout(c, cx, cw, depth + 1);
+      cx += cw;
+    });
+  }
+  function drawTree() {
+    var width = $("flamewrap").clientWidth;
+    var depth = Math.min(depthOf(tstate.root), 60);
+    var height = Math.max(120, depth * ROW + 4);
+    var dpr = window.devicePixelRatio || 1;
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+    canvas.style.height = height + "px";
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    rects = [];
+    layout(tstate.root, 0, width, 0);
+    var none = cssVar("--none"), text = "#111";
+    ctx.font = "12px system-ui, -apple-system, Segoe UI, sans-serif";
+    ctx.textBaseline = "middle";
+    rects.forEach(function (r) {
+      var L = nodeLevel(r.n);
+      ctx.fillStyle = L.fills ? utilColor(L.fills ? L.used / (L.fills * 64) : 0, 0.85) : none;
+      ctx.fillRect(r.x + 0.5, r.y + 0.5, Math.max(0.5, r.w - 1), ROW - 1);
+      if (r.w > 36) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(r.x, r.y, r.w - 2, ROW);
+        ctx.clip();
+        ctx.fillStyle = text;
+        ctx.fillText(label(r.n.name), r.x + 5, r.y + ROW / 2 + 0.5);
+        ctx.restore();
+      }
+    });
+    renderCrumbs();
+  }
+  function renderCrumbs() {
+    var parts = tstate.stack.concat([tstate.root]);
+    $("crumbs").innerHTML = parts.map(function (n, i) {
+      return i < parts.length - 1 ? "<a data-i=\"" + i + "\">" + esc(n.name) + "</a>" : "<b>" + esc(n.name) + "</b>";
+    }).join(" <span class=\"muted\">›</span> ");
+  }
+  $("crumbs").addEventListener("click", function (e) {
+    var a = e.target.closest("a[data-i]");
+    if (!a) return;
+    var i = +a.getAttribute("data-i");
+    tstate.root = tstate.stack[i];
+    tstate.stack = tstate.stack.slice(0, i);
+    drawTree();
+  });
+  function hit(e) {
+    var box = canvas.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
+    for (var i = rects.length - 1; i >= 0; i--) {
+      var r = rects[i];
+      if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + ROW) return r;
+    }
+    return null;
+  }
+  canvas.addEventListener("mousemove", function (e) {
+    var r = hit(e);
+    if (!r) { hideTip(); canvas.style.cursor = "default"; return; }
+    canvas.style.cursor = "pointer";
+    var L = nodeLevel(r.n), fetched = L.fills * 64, util = L.fills ? L.used / fetched : 0;
+    var selfFetched = L.selfFills * 64;
+    showTip("<b>" + esc(r.n.name) + "</b><table>" +
+      "<tr><td>Fetched</td><td>" + fmtBytes(fetched) + " (" + fmtCount(L.fills) + " fills)</td></tr>" +
+      "<tr><td>Utilization</td><td>" + (L.fills ? fmtPct(util) : "-") + "</td></tr>" +
+      "<tr><td>Wasted</td><td>" + fmtBytes(fetched - L.used) + "</td></tr>" +
+      "<tr><td>Self fetched</td><td>" + fmtBytes(selfFetched) + (L.selfFills ? " at " + fmtPct(L.selfUsed / selfFetched) : "") + "</td></tr>" +
+      "<tr><td>Instructions</td><td>" + fmtCount(r.n.instructions) + " (self " + fmtCount(r.n.self_instructions) + ")</td></tr>" +
+      (r.n.calls ? "<tr><td>Calls on this path</td><td>" + fmtCount(r.n.calls[0]) + (r.n.calls[1] ? " + " + fmtCount(r.n.calls[1]) + " partial" : "") + "</td></tr>" +
+        (r.n.calls[0] ? "<tr><td>Lines per call</td><td>" + fmtLines(r.n.calls[2] / r.n.calls[0]) + " at " + fmtPct(r.n.calls[2] ? r.n.calls[3] / (r.n.calls[2] * 64) : 0) + " density</td></tr>" : "") : "") +
+      "</table>", e.clientX, e.clientY);
+  });
+  canvas.addEventListener("mouseleave", hideTip);
+  canvas.addEventListener("click", function (e) {
+    hideTip();
+    var r = hit(e);
+    if (!r || r.n === tstate.root) return;
+    // Keep the path from the current root to the clicked node.
+    var path = [];
+    (function find(n, trail) {
+      if (n === r.n) { path = trail; return true; }
+      return (n.children || []).some(function (c) { return find(c, trail.concat([n])); });
+    })(tstate.root, []);
+    tstate.stack = tstate.stack.concat(path);
+    tstate.root = r.n;
+    drawTree();
+  });
+  $("tmetric").addEventListener("change", function () { tstate.metric = this.value; drawTree(); });
+  $("tlevel").addEventListener("change", function () { tstate.level = this.value; drawTree(); });
+  window.addEventListener("resize", function () { if (!$("tree").hidden) drawTree(); });
+  // The canvas resolves theme colors when it draws: draw again when the system theme changes.
+  if (window.matchMedia) {
+    var mq = matchMedia("(prefers-color-scheme: dark)");
+    var redraw = function () { if (!$("tree").hidden) drawTree(); };
+    if (mq.addEventListener) mq.addEventListener("change", redraw); else if (mq.addListener) mq.addListener(redraw);
+  }
+
+  // ---- Memory view ---------------------------------------------------------------------------------
+  var M = R.memory;
+  var regionColors = ["#4e79a7", "#f28e2b", "#59a14f", "#e15759", "#76b7b2", "#edc948", "#b07aa1", "#ff9da7", "#9c755f", "#bab0ac"];
+  function regionColor(i) { return regionColors[i % regionColors.length]; }
+  var mstate = { mode: "access", region: -1, sort: "accesses", desc: true, decoded: null };
+
+  function decodePages() {
+    if (mstate.decoded || !M || !M.pages) return;
+    mstate.decoded = M.pages.map(function (p) {
+      var raw = atob(p[3]), bytes = new Uint8Array(raw.length);
+      for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      return { addr: parseInt(p[0], 16), region: p[1], accesses: p[2], bytes: bytes };
+    });
+  }
+  function fromLevel(b) { return b ? Math.round(Math.pow(2, (b - 1) / 8)) : 0; }
+  function seqColor(t) {
+    var stops = [[0, [44, 62, 145]], [0.4, [42, 161, 152]], [0.75, [245, 197, 24]], [1, [232, 85, 58]]];
+    t = Math.max(0, Math.min(1, t));
+    for (var i = 0; i < stops.length - 1; i++) {
+      if (t <= stops[i + 1][0]) {
+        var a = stops[i], b = stops[i + 1], u = (t - a[0]) / (b[0] - a[0]);
+        return "rgb(" + [0, 1, 2].map(function (k) { return Math.round(a[1][k] + (b[1][k] - a[1][k]) * u); }).join(",") + ")";
+      }
+    }
+    return "rgb(232,85,58)";
+  }
+  function allocationAt(address) {
+    var list = M.allocations, best = null;
+    for (var i = 0; i < list.length; i++) {
+      var a = list[i], start = parseInt(a.address, 16);
+      if (address >= start && address < start + a.size) { best = a; break; }
+    }
+    return best;
+  }
+
+  function renderMemory() {
+    if (!M) {
+      $("memory").innerHTML = "<div class=\"empty\">This capture has no memory view. Captures from this version of CacheSim have it, unless CACHESIM_HEATMAP=0.</div>";
+      return;
+    }
+    var order = M.regions.map(function (r, i) { return i; });
+    var key = mstate.sort;
+    order.sort(function (a, b) {
+      var ra = M.regions[a], rb = M.regions[b];
+      var va = key === "accesses" ? ra.reads + ra.writes : key === "name" ? ra.name.toLowerCase() : ra[key];
+      var vb = key === "accesses" ? rb.reads + rb.writes : key === "name" ? rb.name.toLowerCase() : rb[key];
+      if (va < vb) return mstate.desc ? 1 : -1;
+      if (va > vb) return mstate.desc ? -1 : 1;
+      return 0;
+    });
+    var cols = [["name", "Owner", "l"], ["kind", "Kind", "l"], ["allocated_bytes", "Owned"], ["touched_bytes", "Touched"], ["touched_share", "Touched %"],
+      ["lines", "Lines"], ["density", "Density"], ["accesses", "Accesses"], ["memory_fills", "Mem fills"]];
+    var h = "<h2>Touched memory by owner</h2><p class=\"muted\" style=\"margin-top:0\">" + fmtCount(M.touched_pages) + " pages of 4 KB touched, " + fmtBytes(M.touched_bytes) +
+      " used. Owners: allocations tagged with <code>CacheSimTrackAlloc</code>, module images, thread stacks. Click an owner to show only its pages.</p>";
+    if (M.shared_touched_bytes)
+      h += "<div class=\"warn\">Address reuse: " + fmtBytes(M.shared_touched_bytes) + " of touched bytes count for more than one tag. The program freed tracked blocks " +
+        "and allocated blocks with another tag at the same addresses. The capture has no time, so these bytes count for each tag.</div>";
+    h += "<div class=\"tablewrap\" style=\"max-height:340px\"><table id=\"mtable\"><thead><tr>" + cols.map(function (c) {
+      return "<th class=\"" + (c[2] || "") + "\" data-key=\"" + c[0] + "\">" + c[1] + (mstate.sort === c[0] ? (mstate.desc ? " \u25be" : " \u25b4") : "") + "</th>";
+    }).join("") + "</tr></thead><tbody>";
+    order.forEach(function (i) {
+      var r = M.regions[i];
+      h += "<tr data-region=\"" + i + "\"" + (mstate.region === i ? " class=\"sel\"" : "") + "><td class=\"l name\"><span class=\"swatch\" style=\"background:" + regionColor(i) + "\"></span>" +
+        esc(r.name) + "</td><td class=\"l\">" + esc(r.kind) + "</td><td>" + (r.allocated_bytes ? fmtBytes(r.allocated_bytes) + (r.kind === "allocation" ? " in " + fmtCount(r.allocations) : "") : "-") +
+        "</td><td>" + fmtBytes(r.touched_bytes) + "</td><td>" + (r.allocated_bytes ? fmtPct(r.touched_share) : "-") + "</td><td>" + fmtCount(r.lines) + "</td><td>" +
+        utilCell(r.density, r.lines) + "</td><td>" + fmtCount(r.reads + r.writes) + "</td><td>" + fmtCount(r.memory_fills) + "</td></tr>";
+    });
+    h += "</tbody></table></div>";
+    h += "<h2>Heat map</h2><div class=\"row\"><label class=\"muted\">Color: <select id=\"mmode\" class=\"btn\">" +
+      "<option value=\"access\"" + (mstate.mode === "access" ? " selected" : "") + ">Accesses per line</option>" +
+      "<option value=\"used\"" + (mstate.mode === "used" ? " selected" : "") + ">Touched bytes per line</option>" +
+      "<option value=\"fills\"" + (mstate.mode === "fills" ? " selected" : "") + ">Memory fills per line</option></select></label>" +
+      (mstate.region >= 0 ? "<button class=\"btn\" id=\"mall\">Show all owners</button>" : "") +
+      "<div class=\"legend\" id=\"mlegend\"></div></div>";
+    h += "<div id=\"memwrap\"><canvas id=\"memcanvas\"></canvas></div><p class=\"muted\">One block = one 4 KB page, one cell = one 64-byte line, in address order. " +
+      "A wider gap marks a jump in the address space. The bar above each block shows its owner." +
+      (M.pages_in_report < M.touched_pages ? " The report has the " + fmtCount(M.pages_in_report) + " busiest pages." : "") + "</p>";
+    $("memory").innerHTML = h;
+
+    $("mtable").addEventListener("click", function (e) {
+      var th = e.target.closest("th");
+      if (th) {
+        var k = th.getAttribute("data-key");
+        if (mstate.sort === k) mstate.desc = !mstate.desc; else { mstate.sort = k; mstate.desc = k !== "name" && k !== "kind"; }
+        renderMemory();
+        return;
+      }
+      var tr = e.target.closest("tr[data-region]");
+      if (tr) { var i = +tr.getAttribute("data-region"); mstate.region = mstate.region === i ? -1 : i; renderMemory(); }
+    });
+    $("mmode").addEventListener("change", function () { mstate.mode = this.value; drawMemory(); });
+    if ($("mall")) $("mall").addEventListener("click", function () { mstate.region = -1; renderMemory(); });
+    drawMemory();
+  }
+
+  var mrects = [];
+  function drawMemory() {
+    decodePages();
+    var canvas = $("memcanvas"), wrap = $("memwrap");
+    if (!canvas) return;
+    var legend = $("mlegend");
+    legend.innerHTML = mstate.mode === "used" ? "<span>0 B</span><span class=\"ramp\"></span><span>64 B</span>" : "<span>few</span><span class=\"seq\"></span><span>many</span>";
+    var pages = (mstate.decoded || []).filter(function (p) { return mstate.region < 0 || p.region === mstate.region; });
+    var CELL = 3, BLOCK = CELL * 8, GAP = 3, JUMP = 12, BAR = 3;
+    var width = Math.max(300, wrap.clientWidth - 2);
+    var x = 4, y = 4, prev = -1, rowH = BLOCK + BAR + GAP;
+    mrects = [];
+    pages.forEach(function (p) {
+      var jump = prev >= 0 && p.addr !== prev + 4096;
+      if (jump) x += JUMP;
+      if (x + BLOCK > width - 4) { x = 4; y += rowH; }
+      mrects.push({ p: p, x: x, y: y });
+      x += BLOCK + GAP;
+      prev = p.addr;
+    });
+    var height = y + rowH + 4, dpr = window.devicePixelRatio || 1;
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+    canvas.style.width = width + "px";
+    canvas.style.height = height + "px";
+    var c = canvas.getContext("2d");
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, width, height);
+    var maxAccess = 1, maxFill = 1;
+    pages.forEach(function (p) {
+      for (var i = 0; i < 64; i++) { maxAccess = Math.max(maxAccess, p.bytes[i]); maxFill = Math.max(maxFill, p.bytes[128 + i]); }
+    });
+    var empty = cssVar("--code");
+    mrects.forEach(function (r) {
+      c.fillStyle = regionColor(r.p.region);
+      c.fillRect(r.x, r.y, BLOCK, BAR - 1);
+      for (var i = 0; i < 64; i++) {
+        var col;
+        if (mstate.mode === "used") col = r.p.bytes[64 + i] ? utilColor(r.p.bytes[64 + i] / 64) : empty;
+        else if (mstate.mode === "fills") col = r.p.bytes[128 + i] ? seqColor(r.p.bytes[128 + i] / maxFill) : empty;
+        else col = r.p.bytes[i] ? seqColor(r.p.bytes[i] / maxAccess) : empty;
+        c.fillStyle = col;
+        c.fillRect(r.x + (i % 8) * CELL, r.y + BAR + Math.floor(i / 8) * CELL, CELL - 0.5, CELL - 0.5);
+      }
+    });
+  }
+
+  document.addEventListener("mousemove", function (e) {
+    var canvas = $("memcanvas");
+    if (!canvas || $("memory").hidden || e.target !== canvas) return;
+    var box = canvas.getBoundingClientRect(), x = e.clientX - box.left, y = e.clientY - box.top;
+    var CELL = 3, BAR = 3, hitRect = null;
+    for (var k = 0; k < mrects.length; k++) {
+      var r = mrects[k];
+      if (x >= r.x && x < r.x + CELL * 8 && y >= r.y && y < r.y + BAR + CELL * 8) { hitRect = r; break; }
+    }
+    if (!hitRect) { hideTip(); return; }
+    var line = Math.min(63, Math.max(0, Math.floor((y - hitRect.y - BAR) / CELL) * 8 + Math.floor((x - hitRect.x) / CELL)));
+    var p = hitRect.p, address = p.addr + line * 64, alloc = allocationAt(address);
+    showTip("<b>Line 0x" + address.toString(16) + "</b><table>" +
+      "<tr><td>Owner</td><td>" + esc(M.regions[p.region] ? M.regions[p.region].name : "-") + "</td></tr>" +
+      (alloc ? "<tr><td>Allocation</td><td>" + esc(alloc.address) + ", " + fmtBytes(alloc.size) + " (offset " + (address - parseInt(alloc.address, 16)) + ")</td></tr>" : "") +
+      "<tr><td>Accesses</td><td>about " + fmtCount(fromLevel(p.bytes[line])) + "</td></tr>" +
+      "<tr><td>Touched bytes</td><td>" + p.bytes[64 + line] + " of 64</td></tr>" +
+      "<tr><td>Memory fills</td><td>about " + fmtCount(fromLevel(p.bytes[128 + line])) + "</td></tr>" +
+      "<tr><td>Page</td><td>0x" + p.addr.toString(16) + ", " + fmtCount(p.accesses) + " accesses</td></tr></table>", e.clientX, e.clientY);
+  });
+  window.addEventListener("resize", function () { if (!$("memory").hidden) drawMemory(); });
+
+  // ---- Definitions ---------------------------------------------------------------------------------
+  function renderDefs() {
+    var h = "<h2>Definitions</h2><dl class=\"defs\">";
+    Object.keys(R.definitions || {}).forEach(function (k) { h += "<dt>" + esc(k) + "</dt><dd>" + esc(R.definitions[k]) + "</dd>"; });
+    h += "</dl><h2>For AI agents</h2><p>The data of this page is the JSON in the element <code>#report-data</code> (schema <code>" + esc(R.schema) +
+      "</code>). <code>CacheSimReport &lt;capture&gt; summary|top|function|tree --format json</code> gives the same data per view.</p>";
+    $("defs").innerHTML = h;
+  }
+
+  // ---- Markdown summary for the clipboard ---------------------------------------------------------
+  function markdownSummary() {
+    var m = R.totals.memory, d = m.used_bytes_per_fill;
+    var s = "## CacheSim: " + baseName(cap.file) + "\n\n";
+    s += "Model " + cap.model + ", " + fmtCount(cap.instructions) + " instructions. Memory fills: " + fmtCount(m.fills) + ", utilization " + fmtPct(m.utilization) +
+      ", wasted " + fmtBytes(m.wasted_bytes) + ", used bytes per fill p50 " + d.p50 + " / mode " + d.mode + ".\n\n";
+    s += "| # | Function | Fills | Utilization | Wasted | Used B p50/mode | Source |\n| ---: | --- | ---: | ---: | ---: | ---: | --- |\n";
+    R.functions.filter(function (f) { return f.memory.fills; }).slice(0, 15).forEach(function (f, i) {
+      var u = f.memory.used_bytes_per_fill;
+      s += "| " + (i + 1) + " | `" + f.name.replace(/\|/g, "\\|") + "` | " + fmtCount(f.memory.fills) + " | " + fmtPct(f.memory.utilization) + " | " + fmtBytes(f.memory.wasted_bytes) +
+        " | " + u.p50 + " / " + u.mode + " | " + (f.file ? baseName(f.file) + ":" + f.line : "") + " |\n";
+    });
+    return s;
+  }
+  $("copy-md").addEventListener("click", function () {
+    var text = markdownSummary(), btn = this;
+    function done() { btn.textContent = "Copied"; setTimeout(function () { btn.textContent = "Copy summary"; }, 1500); }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback); else fallback();
+    function fallback() {
+      var ta = document.createElement("textarea");
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      try { document.execCommand("copy"); done(); } catch (e) { }
+      document.body.removeChild(ta);
+    }
+  });
+
+  // ---- Tabs and theme ------------------------------------------------------------------------------
+  function showTab(name) {
+    Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function (b) { b.classList.toggle("active", b.getAttribute("data-tab") === name); });
+    ["overview", "functions", "calls", "tree", "memory", "defs"].forEach(function (id) { $(id).hidden = id !== name; });
+    if (name === "tree") drawTree();
+    if (name === "memory") drawMemory();
+    try { localStorage.setItem("cachesim-tab", name); } catch (e) { }
+  }
+  $("tabs").addEventListener("click", function (e) { var b = e.target.closest("button[data-tab]"); if (b) showTab(b.getAttribute("data-tab")); });
+  $("theme").addEventListener("click", function () {
+    var root = document.documentElement, dark = root.getAttribute("data-theme") ? root.getAttribute("data-theme") === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    root.setAttribute("data-theme", dark ? "light" : "dark");
+    try { localStorage.setItem("cachesim-theme", root.getAttribute("data-theme")); } catch (e) { }
+    renderOverview(); renderFunctionTable(); if (fstate.selected >= 0) renderDetail(fstate.selected); if (!$("tree").hidden) drawTree();
+    if (!$("memory").hidden) drawMemory();
+  });
+  try { var th = localStorage.getItem("cachesim-theme"); if (th) document.documentElement.setAttribute("data-theme", th); } catch (e) { }
+
+  renderOverview();
+  renderFunctionTable();
+  renderCallTable();
+  renderMemory();
+  renderDefs();
+  if (R.functions.length) renderDetail(0), fstate.selected = 0, renderFunctionTable();
+  var startTab = "overview";
+  try { startTab = localStorage.getItem("cachesim-tab") || "overview"; } catch (e) { }
+  showTab(["overview", "functions", "calls", "tree", "memory", "defs"].indexOf(startTab) >= 0 ? startTab : "overview");
+})();
+</script>
+</body>
+</html>

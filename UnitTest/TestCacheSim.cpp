@@ -1,7 +1,6 @@
 #include "gtest/gtest.h"
-#include "gtest-all.cc"
 
-#include "CacheSim/CacheSimInternals.h"
+#include "CacheSim/CacheModel.h"
 extern "C"
 {
 #include "udis86/udis86.h"
@@ -12,12 +11,12 @@ namespace
   class CacheTest : public ::testing::Test
   {
   public:
-    CacheSim::JaguarCacheSim cache;
+    CacheSim::CacheModel cache;
 
   public:
     virtual void SetUp() override
     {
-      cache.Init();
+      cache.Init(CacheSim::CachePreset::kJaguar, nullptr);
     }
 
     virtual void TearDown() override
@@ -139,8 +138,3 @@ TEST(RunTheThing, Minimal)
 }
 #endif
 
-int main(int argc, char* argv[])
-{
-  ::testing::InitGoogleTest(&argc, argv);
-  return RUN_ALL_TESTS();
-}

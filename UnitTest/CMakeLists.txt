@@ -1,17 +1,17 @@
 # Copyright (c) 2017, Insomniac Games
 #
 # All rights reserved.
-# 
+#
 # Redistribution and use in source and binary forms, with or without
 # modification, are permitted provided that the following conditions are met:
-# 
+#
 # Redistributions of source code must retain the above copyright notice, this
 # list of conditions and the following disclaimer.
-# 
+#
 # Redistributions in binary form must reproduce the above copyright notice, this
 # list of conditions and the following disclaimer in the documentation and/or
 # other materials provided with the distribution.
-# 
+#
 # THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
 # ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
 # WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
@@ -24,22 +24,34 @@
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 add_executable(CacheSimUnitTest
+  TestMain.cpp
+  TestAccessDecoder.cpp
+  TestByteMask.cpp
+  TestCacheModel.cpp
+  TestCallTracker.cpp
   TestCacheSim.cpp)
 
-
 target_include_directories(CacheSimUnitTest
-  PRIVATE 
+  PRIVATE
     "${CMAKE_SOURCE_DIR}/googletest/googletest"
     "${CMAKE_SOURCE_DIR}/googletest/googletest/src"
     "${CMAKE_SOURCE_DIR}/googletest/googletest/include"
     "${CMAKE_SOURCE_DIR}")
 
-if (UNIX)
-  target_compile_options(CacheSimUnitTest PRIVATE "-std=c++11" -g -pthread)
-  target_link_libraries(CacheSimUnitTest LINK_PRIVATE CacheSim udis86)
-else (UNIX)
-  target_link_libraries(CacheSimUnitTest CacheSim udis86)
-endif (UNIX)
+# This googletest version predates C++17: turn off its TR1 tuple and hash_map paths.
+target_compile_definitions(CacheSimUnitTest
+  PRIVATE
+    "GTEST_HAS_TR1_TUPLE=0"
+    "GTEST_HAS_HASH_MAP_=0"
+    "GTEST_HAS_HASH_SET_=0"
+    "_SILENCE_CXX17_ITERATOR_BASE_CLASS_DEPRECATION_WARNING"
+    "_CRT_SECURE_NO_WARNINGS")
 
+if (UNIX)
+  target_compile_options(CacheSimUnitTest PRIVATE -g -pthread)
+  target_link_libraries(CacheSimUnitTest LINK_PRIVATE CacheSimCore pthread)
+else (UNIX)
+  target_link_libraries(CacheSimUnitTest CacheSimCore)
+endif (UNIX)
 
 set_target_properties(CacheSimUnitTest PROPERTIES FOLDER "Unit Tests")

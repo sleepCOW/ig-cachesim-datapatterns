@@ -23,7 +23,8 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-add_library(udis86 SHARED
+# Static, so that a game needs to load only CacheSim.dll.
+add_library(udis86 STATIC
   decode.c
   itab.c
   syn.c
@@ -31,8 +32,10 @@ add_library(udis86 SHARED
   syn-intel.c
   udis86.c)
 
-target_compile_definitions(udis86
-  PUBLIC "_USRDLL"
-  PRIVATE "LIBUDIS86_EXPORTS" "_USRDLL")
+set_target_properties(udis86 PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if (MSVC)
+  target_compile_definitions(udis86 PRIVATE "_CRT_SECURE_NO_WARNINGS")
+endif ()
 
 set_target_properties(udis86 PROPERTIES FOLDER "CacheSim")

@@ -31,7 +31,7 @@ target_include_directories(ThreadedExample
 )
 
 if (UNIX)
-  target_compile_options(ThreadedExample PRIVATE "-std=c++11" -g -pthread)
+  target_compile_options(ThreadedExample PRIVATE -g -pthread)
   target_link_libraries(ThreadedExample LINK_PRIVATE dl pthread)
   set_target_properties(ThreadedExample PROPERTIES LINK_FLAGS ${LINK_FLAGS} -Wl,--no-as-needed)
 endif (UNIX)
