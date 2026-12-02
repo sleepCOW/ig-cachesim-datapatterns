@@ -1,44 +1,112 @@
 CacheSim
 ========
 
-This is CacheSim, a cache simulator developed by Insomniac Games. In its current form it simulates
-an AMD Jaguar cache configuration. It requires a 64-bit Windows machine to work. It has been tested on
-Windows 8, 8.1 and 10, but may require tweaking to run on your particular version of Windows.
+CacheSim is a cache simulator from Insomniac Games. It traces a 64-bit Windows program one
+instruction at a time and sends each memory access through a model of a console CPU cache.
+It needs 64-bit Windows. This version is tested on Windows 11 (build 26200).
 
-For more information on how CacheSim was developed and how it works internally,
-you can check out [this GDC 2017 slide deck](https://deplinenoise.wordpress.com/2017/03/02/slides-insomniac-games-cachesim/).
+For the original design, see [this GDC 2017 slide deck](https://deplinenoise.wordpress.com/2017/03/02/slides-insomniac-games-cachesim/).
+The talk is also on the GDC vault with full video.
 
-The talk is available on the GDC vault with full video as well.
+What CacheSim measures
+----------------------
 
-Getting the Source
-------------------
+* **Hits and misses** of each instruction and call stack, for each cache level of the model.
+* **Fetch utilization**: the bytes of each fetched 64-byte line that the program used before the
+  cache evicted the line. Each fill counts for the instruction that caused it.
+* **Per-call data density**: for each call of a function, the cache lines that the call touched
+  and the share of their bytes that it used. The reports give the minimum, mean, mode and
+  percentiles over all calls.
+* **Sharing between cores**: fills that ended because another core wrote the line. Few used
+  bytes in such fills show false sharing.
+* **Memory view**: the touched pages and lines of the address space, with access counts, memory
+  fills and owners. Owners are tagged allocations, module images and thread stacks.
 
-1. Clone this project
-2. `git submodule init`
-3. `git submodule update`
+Two CPU models are available:
 
-The latter two commands will fetch Google Test which is required to build the unit tests.
+| Model    | Consoles                 | Caches                                                                   |
+|----------|--------------------------|--------------------------------------------------------------------------|
+| `jaguar` | PS4, Xbox One            | 2 modules of 4 cores. L1D 32 KB 8-way per core. L2 2 MB 16-way per module. |
+| `zen2`   | PS5, Xbox Series X and S | 2 core complexes of 4 cores. L1D 32 KB 8-way and L2 512 KB 8-way per core. L3 4 MB 16-way per complex. |
+
+Quick start
+-----------
+
+1. Load the DLL.
+2. Give each thread that you want to trace a core.
+3. Capture the code that you want to examine.
+
+```cpp
+#include "CacheSim/CacheSim.h"
+
+CacheSim::DynamicLoader cachesim;
+cachesim.Init();
+cachesim.SetCacheModel("zen2");
+cachesim.SetOutputFile("captures/");
+cachesim.SetThreadCoreMapping(cachesim.GetCurrentThreadId(), 0);
+
+cachesim.Start();
+UpdateFrame();
+cachesim.End();
+printf("Capture: %s\n", cachesim.GetLastCaptureFile());
+```
+
+4. Read the capture with CacheSimReport:
+
+```
+CacheSimReport captures/Game_1764669300.csim
+CacheSimReport captures/Game_1764669300.csim function UpdateParticles
+CacheSimReport captures/Game_1764669300.csim export --html report.html --json report.json
+```
+
+The text output is for people. `--format json` and `export --json` give the same data in a
+stable schema for scripts and AI agents. The HTML report is one file without external resources.
+
+Documentation
+-------------
+
+* [Capture](Docs/Capture.md): the API, environment variables, threads, tracked allocations, speed and limits.
+* [Metrics](Docs/Metrics.md): what each number means and how CacheSim measures it.
+* [Reports](Docs/Reports.md): CacheSimReport commands, the HTML report and the JSON schema.
+* [Examples](Docs/Examples.md): example programs with known results, and the golden tests.
+
+Source Code
+-----------
+
+1. Clone this project.
+2. Run `git submodule update --init` to get Google Test for the unit tests.
 
 Build Instructions
 ------------------
 
-You'll need the following:
+You need:
 
-* Visual Studio 2015
-* CMake
-* Qt 5.7 or later
+* Visual Studio 2022 or 2019 with the C++ workload
+* CMake 3.16 or later
+* Optional: Python 3 for the golden tests
+* Optional: Qt 5 for the original viewer, CacheSimUI
+* Optional: a raylib source tree for the raylib example
 
 To build CacheSim:
 
-1. Launch the Qt command line environment
-2. CD into the CacheSim directory
-3. Create a `build` directory: `mkdir build`
-4. Change into this build directory: `cd build`
-5. Run `cmake -G "Visual Studio 14 2015 Win64" ..`
-6. `start CacheSim.sln` to open the solution and build in Visual Studio
+```
+cmake -G "Visual Studio 17 2022" -A x64 -S . -B build
+cmake --build build --config Release
+ctest --test-dir build -C Release
+```
 
-Note that the only supported build configuration is 64-bit (x64). Bug reports about
-missing 32-bit support will be ignored.
+The programs go to `build/bin/Release`. Release builds also write PDB files, because the reports
+need symbols and source lines.
+
+| CMake option              | Default | Effect                                                                 |
+|---------------------------|---------|------------------------------------------------------------------------|
+| `CACHESIM_BUILD_UI`       | ON      | Build CacheSimUI when CMake finds Qt 5.                                |
+| `CACHESIM_BUILD_TESTS`    | ON      | Build the unit tests when the googletest submodule is present.         |
+| `CACHESIM_BUILD_EXAMPLES` | ON      | Build the examples and add the golden tests to CTest.                  |
+| `CACHESIM_RAYLIB_DIR`     | (empty) | Root of a raylib source tree. When set, the raylib examples are built. |
+
+Only the 64-bit (x64) configuration is supported. `CacheSim/CacheSimLinux.cpp` has a Linux port,
+but the features in this version are not tested on Linux.
 
 License
 -------
@@ -93,25 +161,3 @@ CacheSim includes a version of udis86, which has the following license:
     ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT 
     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS 
     SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-CacheSim includes a version of MD5 written by L. Peter Deutsch which has the
-following license:
-
-    Copyright (C) 1999, 2002 Aladdin Enterprises.  All rights reserved.
-
-    This software is provided 'as-is', without any express or implied
-    warranty.  In no event will the authors be held liable for any damages
-    arising from the use of this software.
-
-    Permission is granted to anyone to use this software for any purpose,
-    including commercial applications, and to alter it and redistribute it
-    freely, subject to the following restrictions:
-
-    1. The origin of this software must not be misrepresented; you must not
-    claim that you wrote the original software. If you use this software
-    in a product, an acknowledgment in the product documentation would be
-    appreciated but is not required.
-    2. Altered source versions must be plainly marked as such, and must not be
-    misrepresented as being the original software.
-    3. This notice may not be removed or altered from any source distribution.
-
