@@ -30,7 +30,6 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "CacheSimInternals.h"
 #include "CacheSimData.h"
 #include "GenericHashTable.h"
-#include "Md5.h"
 
 #include <algorithm>
 #include <intrin.h>
@@ -139,6 +138,42 @@ static int Backtrace2(uintptr_t callstack[], const PCONTEXT ctx)
   return i;
 }
 
+/// Unwinds the stack of `ctx`. Frame 0 is the function of ctx->Rip. return_addresses[i] is the
+/// return address of frame i and entry_rsps[i] the stack address that holds it.
+static int UnwindStack(const CONTEXT* ctx, uint64_t* return_addresses, uint64_t* entry_rsps, int max_count)
+{
+  CONTEXT c = *ctx;
+  int count = 0;
+  while (count < max_count)
+  {
+    ULONG64 image_base;
+    PRUNTIME_FUNCTION function = RtlLookupFunctionEntry(c.Rip, &image_base, nullptr);
+    if (!function)
+    {
+      // A leaf function has no unwind data: the return address is at RSP.
+      c.Rip = *reinterpret_cast<const DWORD64*>(c.Rsp);
+      c.Rsp += 8;
+    }
+    else
+    {
+      PVOID handler_data;
+      DWORD64 establisher_frame;
+      RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, c.Rip, function, &c, &handler_data, &establisher_frame, nullptr);
+    }
+    if (!c.Rip)
+      break;
+    return_addresses[count] = c.Rip;
+    entry_rsps[count] = c.Rsp - 8;
+    ++count;
+  }
+  return count;
+}
+
+/// Address range of CacheSim.dll. The handler does not simulate its own code, for example the
+/// allocation tracking API that the traced program calls.
+static uintptr_t s_SelfBegin;
+static uintptr_t s_SelfEnd;
+
 #if !USE_VEH_TRAMPOLINE
 static LONG WINAPI StepFilter(_In_ struct _EXCEPTION_POINTERS* ExcInfo)
 #else
@@ -179,19 +214,19 @@ static LONG WINAPI StepFilter(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Contex
         return EXCEPTION_CONTINUE_EXECUTION;
       }
 
-      if (~0u == s_ThreadState.m_StackIndex)
+      if (rip >= s_SelfBegin && rip < s_SelfEnd)
       {
-        // Recompute call stack
-        uintptr_t callstack[kMaxCalls];
-        static_assert(sizeof(PVOID) == sizeof(uintptr_t), "64-bit required");
-        int frame_count = Backtrace2(callstack, ExcInfo->ContextRecord);
-        if (0 == frame_count || kMaxCalls == frame_count)
-          DebugBreak();
+        ExcInfo->ContextRecord->EFlags |= 0x100;
+        return EXCEPTION_CONTINUE_EXECUTION;
+      }
 
-        AutoSpinLock lock;
-
-        // Take off one more frame as we're splitting in two parts, stack and current_rip
-        s_ThreadState.m_StackIndex = InsertStack(callstack + 1, frame_count - 1);
+      if (!s_ThreadState.m_TrackerStarted)
+      {
+        // One full unwind for each thread and capture. After it, the call tracker follows CALL and RET.
+        uint64_t return_addresses[kMaxCalls];
+        uint64_t entry_rsps[kMaxCalls];
+        const int count = UnwindStack(ExcInfo->ContextRecord, return_addresses, entry_rsps, kMaxCalls);
+        StartThreadTracker(rip, return_addresses, entry_rsps, count);
       }
 
       ProcessInstruction(core_index, ud, rip, &ExcInfo->ContextRecord->Rax);
@@ -213,12 +248,20 @@ void CacheSimInit()
   // Note that this heap *has* to be non-serialized, because we can't have it trying to take any locks.
   // Doing so will deadlock the recording. So we rely on spin locks and a non-serialized heap instead.
   g_Stats.Init();
-  g_Stacks.Init();
-  memset(&g_StackData, 0, sizeof g_StackData);
   ReadEnvironmentOptions();
 
   HMODULE h = LoadLibraryA("kernelbase.dll");
   g_RaiseExceptionAddress = (uintptr_t) GetProcAddress(h, "RaiseException");
+
+  HMODULE self = nullptr;
+  MODULEINFO self_info;
+  if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         reinterpret_cast<LPCSTR>(&CacheSimInit), &self) &&
+      GetModuleInformation(GetCurrentProcess(), self, &self_info, sizeof self_info))
+  {
+    s_SelfBegin = reinterpret_cast<uintptr_t>(self_info.lpBaseOfDll);
+    s_SelfEnd = s_SelfBegin + self_info.SizeOfImage;
+  }
 
   // XSAVE writes an area whose size depends on the state components that the OS enables.
   int result[4] = { 0, 0, 0, 0 };

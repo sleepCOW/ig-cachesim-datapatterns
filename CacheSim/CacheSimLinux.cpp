@@ -156,17 +156,17 @@ static void HandleTrap(int signo, siginfo_t* siginfo, void* ucontext_param)
     ConvertToWinStyleContext(&context, &((ucontext_t*)ucontext_param)->uc_mcontext);
 
     uintptr_t rip = context.Rip;
-    if (~0u == s_ThreadState.m_StackIndex)
+    if (!s_ThreadState.m_TrackerStarted)
     {
-      // Recompute call stack
+      // One backtrace for each thread and capture. It gives no stack addresses, so the call
+      // tracker ends these frames at their RET.
       void* callstack[kMaxCalls];
-      int frame_count = backtrace(callstack, kMaxCalls);
-      if (0 == frame_count || kMaxCalls == frame_count)
-        DebugBreak();
-
-      AutoSpinLock lock;
-      // Take off one more frame as we're splitting in two parts, stack and current_rip
-      s_ThreadState.m_StackIndex = InsertStack((const uintptr_t*)&callstack[1], frame_count - 1);
+      const int frame_count = backtrace(callstack, kMaxCalls);
+      uint64_t return_addresses[kMaxCalls];
+      int count = 0;
+      for (int i = 1; i < frame_count; ++i)
+        return_addresses[count++] = reinterpret_cast<uint64_t>(callstack[i]);
+      StartThreadTracker(rip, return_addresses, nullptr, count);
     }
 
     ProcessInstruction(core_index, ud, rip, reinterpret_cast<const uint64_t*>(&context.Rax));
@@ -179,8 +179,6 @@ void CacheSimInit()
 {
   using namespace CacheSim;
   g_Stats.Init();
-  g_Stacks.Init();
-  memset(&g_StackData, 0, sizeof g_StackData);
   ReadEnvironmentOptions();
 
   int len = readlink("/proc/self/exe", executable_filepath, ARRAY_SIZE(executable_filepath));

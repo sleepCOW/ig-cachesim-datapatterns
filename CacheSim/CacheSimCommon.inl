@@ -11,7 +11,7 @@
 #include "CacheSimInternals.h"
 #include "CacheSimData.h"
 #include "GenericHashTable.h"
-#include "Md5.h"
+#include "CallTracker.h"
 #include "AccessDecoder.h"
 #include "ByteMask.h"
 #include "CacheModel.h"
@@ -19,6 +19,9 @@
 #include <chrono>
 #include <stdlib.h>
 #include <time.h>
+#include <map>
+#include <unordered_map>
+#include <vector>
 #if !defined(_MSC_VER)
 #include <sys/stat.h>
 #endif
@@ -40,42 +43,14 @@ namespace CacheSim
     kMaxThreads = 128,
   };
 
-  struct StackKey
-  {
-    StackKey() {}
-
-    StackKey(const uintptr_t frames[], size_t frame_count)
-    {
-      md5_state_t s;
-      md5_init(&s);
-      md5_append(&s, (const uint8_t*)frames, int(frame_count * sizeof frames[0]));
-      md5_finish(&s, m_Hash);
-    }
-
-    bool IsValid() const
-    {
-      return 0 != (m_Qwords[0] | m_Qwords[1]);
-    }
-
-    void Invalidate()
-    {
-      m_Qwords[0] = m_Qwords[1] = 0;
-    }
-
-    union
-    {
-      uint8_t   m_Hash[16];
-      uint32_t  m_Dwords[4];
-      uint64_t  m_Qwords[2];
-    };
-  };
-
+  struct ThreadTracker;
 
   struct ThreadState
   {
     int32_t     m_Generation;
     ud_t        m_Disassembler;
-    uint32_t    m_StackIndex;                 ///< Index of current stack in callstack data. Recomputed whenever the call stack contents changes.
+    ThreadTracker* m_Tracker;                 ///< Call tracking of this thread in this capture. Null when the thread is not traced.
+    bool        m_TrackerStarted;             ///< True after the first stack unwind of this capture.
     int         m_LogicalCoreIndex;           ///< Index of logical core, -1
     uint32_t    m_ThreadSlot;                 ///< Index into g_Threads.
     uint64_t    m_StackLow;                   ///< Stack range of the thread: [low, high). Zero when not known.
@@ -90,13 +65,23 @@ namespace CacheSim
 #endif
 
   static volatile int32_t g_Generation = 1;
-  static uint32_t g_TraceEnabled = 0;
+  static volatile int32_t g_TraceEnabled = 0;
 
   static volatile int32_t g_Lock;
   static CacheSim::CacheModel g_Cache;
 
   static int s_CoreMappingCount = 0;
   static struct { uint64_t m_ThreadId; int m_LogicalCore; } s_CoreMappings[128];
+
+  /// Exchange with a full memory barrier.
+  inline int32_t AtomicExchange(volatile int32_t* addr, int32_t value)
+  {
+#if defined(_MSC_VER)
+    return _InterlockedExchange(reinterpret_cast<volatile long*>(addr), value);
+#else
+    return __atomic_exchange_n(addr, value, __ATOMIC_SEQ_CST);
+#endif
+  }
 
   class AutoSpinLock
   {
@@ -120,20 +105,12 @@ namespace CacheSim
     }
   };
 
-  struct StackValue
-  {
-    StackValue() : m_Offset(0), m_Count(0) {}
-
-    uint32_t  m_Offset;
-    uint32_t  m_Count;
-  };
-
   struct RipKey
   {
     RipKey() : m_Rip(0), m_StackOffset(0) {}
-    RipKey(uintptr_t rip, uint32_t stack_offset) : m_Rip(rip), m_StackOffset(stack_offset) {}
+    RipKey(uintptr_t rip, uint32_t path) : m_Rip(rip), m_StackOffset(path) {}
     uintptr_t m_Rip;
-    uint32_t  m_StackOffset;
+    uint32_t  m_StackOffset;    ///< Call path ID during the capture.
   };
 
   bool operator==(const RipKey& l, const RipKey& r)
@@ -161,32 +138,13 @@ namespace CacheSim
     NodeFillStats*  m_Fill;
   };
 
-  bool operator==(const StackKey& l, const StackKey& r)
-  {
-    return 0 == memcmp(l.m_Hash, r.m_Hash, sizeof l.m_Hash);
-  }
-
-  uint32_t HashTypeOverload(const CacheSim::StackKey& key)
-  {
-    return key.m_Dwords[0];
-  }
-
   uint32_t HashTypeOverload(const CacheSim::RipKey& key)
   {
     return uint32_t(key.m_Rip ^ (key.m_Rip >> 32) * 33 + 61 * key.m_StackOffset);
   }
 
-  /// Maps 128-bit hash digests to call stacks.
-  static GenericHashTable<StackKey, StackValue> g_Stacks;
-  /// Maps RIP+Stack before that to stats
+  /// Maps RIP + call path ID to stats. The writer turns the path IDs into version 2 stack offsets.
   static GenericHashTable<RipKey, RipStats> g_Stats;
-  /// Raw storage array for stack trace values
-  static struct
-  {
-    uintptr_t*  m_Frames;
-    uint32_t    m_Count;
-    uint32_t    m_ReserveCount;
-  } g_StackData;
 
   /// Bump allocator for capture data that the trap handler creates. The CRT heap is not safe
   /// there: the traced thread can hold the heap lock. Freed as a whole at capture end.
@@ -373,6 +331,101 @@ namespace CacheSim
 
   static FillSink g_FillSink;
 
+  /// Allocator for the line sets of one thread: power-of-two size classes from 64 bytes to
+  /// 64 KB with free lists, carved from 1 MB chunks. Larger blocks come from the OS directly.
+  /// One thread uses it, so it needs no lock.
+  struct SlabAllocator
+  {
+    enum { kMinShift = 6, kMaxShift = 16, kClasses = kMaxShift - kMinShift + 1, kChunkSize = 1 << 20 };
+
+    struct Chunk
+    {
+      Chunk* m_Next;
+    };
+
+    void*    m_Free[kClasses];
+    Chunk*   m_Chunks;
+    uint8_t* m_Current;
+    size_t   m_Used;
+
+    static int ClassOf(size_t size)
+    {
+      int shift = kMinShift;
+      while ((size_t(1) << shift) < size)
+        ++shift;
+      return shift - kMinShift;
+    }
+
+    void* Alloc(size_t size)
+    {
+      if (size > (size_t(1) << kMaxShift))
+        return VirtualMemoryAlloc(size);   // The OS returns zeroed pages.
+
+      const int c = ClassOf(size);
+      const size_t block = size_t(1) << (c + kMinShift);
+      if (void* p = m_Free[c])
+      {
+        m_Free[c] = *static_cast<void**>(p);
+        memset(p, 0, block);
+        return p;
+      }
+      if (!m_Current || m_Used + block > kChunkSize)
+      {
+        Chunk* chunk = static_cast<Chunk*>(VirtualMemoryAlloc(kChunkSize));
+        chunk->m_Next = m_Chunks;
+        m_Chunks = chunk;
+        m_Current = reinterpret_cast<uint8_t*>(chunk);
+        m_Used = 64;   // Keeps the chunk header and the 64-byte alignment of the blocks.
+      }
+      void* p = m_Current + m_Used;
+      m_Used += block;
+      return p;
+    }
+
+    void Free(void* p, size_t size)
+    {
+      if (size > (size_t(1) << kMaxShift))
+      {
+        VirtualMemoryFree(p, size);
+        return;
+      }
+      const int c = ClassOf(size);
+      *static_cast<void**>(p) = m_Free[c];
+      m_Free[c] = p;
+    }
+
+    void Release()
+    {
+      while (m_Chunks)
+      {
+        Chunk* next = m_Chunks->m_Next;
+        VirtualMemoryFree(m_Chunks, kChunkSize);
+        m_Chunks = next;
+      }
+      memset(this, 0, sizeof *this);
+    }
+  };
+
+  struct ThreadTracker
+  {
+    CallTracker      m_Calls;
+    SlabAllocator    m_Slab;
+    volatile int32_t m_Busy;      ///< 1 while the trap handler of the thread uses the tracker.
+  };
+
+  static void* SlabAlloc(void* context, size_t size) { return static_cast<SlabAllocator*>(context)->Alloc(size); }
+  static void SlabFree(void* context, void* p, size_t size) { static_cast<SlabAllocator*>(context)->Free(p, size); }
+  static void* OsAlloc(void*, size_t size) { return VirtualMemoryAlloc(size); }
+  static void OsFree(void*, void* p, size_t size) { VirtualMemoryFree(p, size); }
+
+  /// Trackers of the threads of this capture, by thread slot. EndCapture collects their data.
+  /// The structs stay allocated after the capture: a late trap can still read m_Busy.
+  static ThreadTracker* g_ThreadTrackers[kMaxThreads];
+
+  /// Call paths of all threads. Use it inside the global lock.
+  static CallPathTable g_CallPaths;
+  static bool g_CallPathsReady;
+
   /// Clears the per-capture counters. Call before tracing starts.
   static void ResetCaptureCounters()
   {
@@ -382,56 +435,26 @@ namespace CacheSim
     g_InvalidInstructionCount = 0;
     memset(g_Threads, 0, sizeof g_Threads);
     g_ThreadCount = 0;
+    memset(g_ThreadTrackers, 0, sizeof g_ThreadTrackers);
+    if (g_CallPathsReady)
+      g_CallPaths.Release();
+    TrackerAllocator os_allocator;
+    os_allocator.m_Alloc = &OsAlloc;
+    os_allocator.m_Free = &OsFree;
+    g_CallPaths.Init(os_allocator);
+    g_CallPathsReady = true;
     g_Cache.Init(g_CachePreset, &g_FillSink);
     g_CaptureStartTime = uint64_t(time(nullptr));
     g_CaptureStartClock = std::chrono::steady_clock::now();
   }
 
-  RipStats* GetRipNode(uintptr_t pc, uint32_t stack_offset)
+  RipStats* GetRipNode(uintptr_t pc, uint32_t path)
   {
-    RipStats* stats = g_Stats.Insert(RipKey(pc, stack_offset));
+    RipStats* stats = g_Stats.Insert(RipKey(pc, path));
     stats->m_Rip = pc;
     return stats;
   }
 
-  uint32_t InsertStack(const uintptr_t frames[], uint32_t frame_count)
-  {
-    StackKey key(frames, frame_count);
-
-    if (StackValue* existing = g_Stacks.Find(key))
-    {
-      return existing->m_Offset;
-    }
-
-    // Create a new stack entry.
-    uint32_t offset = g_StackData.m_Count;
-    if (offset + frame_count + 1 > g_StackData.m_ReserveCount)
-    {
-      uint32_t new_reserve = g_StackData.m_ReserveCount ? 2 * g_StackData.m_ReserveCount : 65536;
-      if (g_StackData.m_Frames)
-      {
-        g_StackData.m_Frames = (uintptr_t*)VirtualMemoryRealloc(g_StackData.m_Frames,
-                                                                g_StackData.m_ReserveCount * sizeof(g_StackData.m_Frames[0]),
-                                                                new_reserve * sizeof(g_StackData.m_Frames[0]));
-      }
-      else
-      {
-        g_StackData.m_Frames = (uintptr_t*)VirtualMemoryAlloc(new_reserve * sizeof g_StackData.m_Frames[0]);
-      }
-
-      g_StackData.m_ReserveCount = new_reserve;
-    }
-
-    memcpy(g_StackData.m_Frames + offset, frames, frame_count * sizeof frames[0]);
-    g_StackData.m_Frames[offset + frame_count] = 0;
-    g_StackData.m_Count += frame_count + 1;
-
-    StackValue* val = g_Stacks.Insert(key);
-    val->m_Offset = offset;
-    val->m_Count = frame_count;
-
-    return offset;
-  }
 }
 
 /// Returns the FS or GS base of the calling thread. Platform specific.
@@ -441,12 +464,6 @@ static uint64_t ReadSegmentBase(CacheSim::SegmentBase segment);
 static void GetCurrentThreadStackRange(uint64_t* low, uint64_t* high);
 
 static int FindLogicalCoreIndex(uint64_t thread_id);
-
-static void InvalidateStack()
-{
-  using namespace CacheSim;
-  s_ThreadState.m_StackIndex = ~0u;
-}
 
 /// Brings the thread state up to date for a new capture generation. Runs on the traced thread.
 static void InitThreadState(int32_t generation, uint64_t thread_id)
@@ -460,11 +477,20 @@ static void InitThreadState(int32_t generation, uint64_t thread_id)
   ts.m_LogicalCoreIndex = FindLogicalCoreIndex(thread_id);
   ts.m_Generation = generation;
   ts.m_ThreadSlot = ~0u;
+  ts.m_Tracker = nullptr;
+  ts.m_TrackerStarted = false;
   GetCurrentThreadStackRange(&ts.m_StackLow, &ts.m_StackHigh);
-  InvalidateStack();
 
-  if (ts.m_LogicalCoreIndex >= 0)
+  if (ts.m_LogicalCoreIndex >= 0 && g_TraceEnabled)
   {
+    // The tracker memory comes from the OS: the CRT heap is not safe inside the trap handler.
+    ThreadTracker* tracker = static_cast<ThreadTracker*>(VirtualMemoryAlloc(sizeof(ThreadTracker)));
+    TrackerAllocator allocator;
+    allocator.m_Alloc = &SlabAlloc;
+    allocator.m_Free = &SlabFree;
+    allocator.m_Context = &tracker->m_Slab;
+    tracker->m_Calls.Init(allocator);
+
     AutoSpinLock lock;
     if (g_ThreadCount < kMaxThreads)
     {
@@ -474,9 +500,24 @@ static void InitThreadState(int32_t generation, uint64_t thread_id)
       t.m_StackLow = ts.m_StackLow;
       t.m_StackHigh = ts.m_StackHigh;
       t.m_Instructions = 0;
+      g_ThreadTrackers[g_ThreadCount] = tracker;
       ts.m_ThreadSlot = g_ThreadCount++;
+      ts.m_Tracker = tracker;
     }
   }
+}
+
+/// Starts the shadow stack of the thread from a stack unwind. Runs on the traced thread at its
+/// first traced instruction. See CallTracker::Begin for the meaning of the arrays.
+static void StartThreadTracker(uint64_t rip, const uint64_t* return_addresses, const uint64_t* entry_rsps, int count)
+{
+  using namespace CacheSim;
+  ThreadState& ts = s_ThreadState;
+  ts.m_TrackerStarted = true;
+  if (!ts.m_Tracker)
+    return;
+  AutoSpinLock lock;
+  ts.m_Tracker->m_Calls.Begin(g_CallPaths, return_addresses, entry_rsps, count, rip);
 }
 
 /// Simulates one instruction. `gpr` holds the 16 general purpose registers in hardware order
@@ -494,13 +535,6 @@ static void ProcessInstruction(int core_index, ud_t* ud, uint64_t rip, const uin
   DecodedInstruction insn;
   DecodeInstruction(reinterpret_cast<const uint8_t*>(rip), 16, ud, regs, &insn);
 
-  // The call or return itself belongs to the current stack. The next instruction gets a new stack.
-  const uint32_t existing_stack_index = s_ThreadState.m_StackIndex;
-  if (insn.m_Flags & (kDecodeCall | kDecodeReturn))
-  {
-    InvalidateStack();
-  }
-
   if (insn.m_Flags & kDecodePause)
   {
     // This helps to avoid deadlocks.
@@ -512,6 +546,39 @@ static void ProcessInstruction(int core_index, ud_t* ud, uint64_t rip, const uin
   const uint64_t stack_low = s_ThreadState.m_StackLow;
   const uint64_t stack_high = s_ThreadState.m_StackHigh;
   const uint32_t thread_slot = s_ThreadState.m_ThreadSlot;
+  const uint64_t rsp = gpr[4];
+
+  // Shadow call stack and per-call line sets. Only this thread changes them, so most of the
+  // work runs outside the global lock. EndCapture waits until m_Busy is 0.
+  ThreadTracker* tracker = s_ThreadState.m_Tracker;
+  if (tracker)
+  {
+    AtomicExchange(&tracker->m_Busy, 1);
+    if (!g_TraceEnabled)
+    {
+      tracker->m_Busy = 0;
+      return;
+    }
+
+    CallTracker& calls = tracker->m_Calls;
+    if (calls.HasPendingCall())
+    {
+      AutoSpinLock lock;
+      calls.PushPendingCall(g_CallPaths, rip, rsp);
+    }
+    calls.BeforeInstruction(rip, rsp);
+    calls.CountInstruction();
+    for (uint32_t i = 0; i < insn.m_AccessCount; ++i)
+    {
+      const MemAccess& access = insn.m_Accesses[i];
+      if (access.m_Kind == kMemPrefetch)
+        continue;
+      if (access.m_Address >= stack_low && access.m_Address < stack_high)
+        continue;
+      calls.RecordAccess(access.m_Address, access.m_Size, access.m_Kind == kMemWrite);
+    }
+  }
+  const uint32_t path = tracker ? tracker->m_Calls.CurrentPath() : 0;
 
 #if 0
   // This is a good thing to have while developing, but not in production.
@@ -524,6 +591,23 @@ static void ProcessInstruction(int core_index, ud_t* ud, uint64_t rip, const uin
     printf("%lld million instructions traced\n", count / 1'000'000);
   }
 #endif
+
+  // After the locked section: remember a CALL or RET for the next instruction, then release the tracker.
+  struct TrackerScope
+  {
+    ThreadTracker* m_Tracker;
+    uint32_t m_Flags;
+    uint64_t m_ReturnAddress;
+    uint64_t m_Rsp;
+
+    ~TrackerScope()
+    {
+      if (!m_Tracker)
+        return;
+      m_Tracker->m_Calls.AfterInstruction((m_Flags & kDecodeCall) != 0, (m_Flags & kDecodeReturn) != 0, m_ReturnAddress, m_Rsp);
+      m_Tracker->m_Busy = 0;
+    }
+  } tracker_scope{ tracker, insn.m_Flags, rip + insn.m_Length, rsp };
 
   // Commit stats for this instruction in a critical section.
   AutoSpinLock lock;
@@ -547,7 +631,7 @@ static void ProcessInstruction(int core_index, ud_t* ud, uint64_t rip, const uin
     ++g_DecoderStats.m_TooManyAccesses;
 
   // Find stats line for the instruction pointer
-  RipStats* stats = GetRipNode(rip, existing_stack_index);
+  RipStats* stats = GetRipNode(rip, path);
 
   stats->m_Stats[CacheSim::kInstructionsExecuted] += 1;
 
@@ -789,6 +873,80 @@ static void GetCaptureFilename(char* filename, size_t size)
   snprintf(filename, size, "%s", g_OutputPath);
 }
 
+/// Ends the open frames of all thread trackers, adds their statistics to the maps and frees
+/// their memory. The ThreadTracker structs stay: a late trap can still read m_Busy.
+static void HarvestTrackers(std::unordered_map<uint64_t, CacheSim::SerializedCallFunction>* functions,
+                            std::map<std::pair<uint64_t, uint32_t>, CacheSim::SerializedCallPath>* paths,
+                            CacheSim::SerializedCallInfo* info)
+{
+  using namespace CacheSim;
+  static_assert(sizeof(SerializedCallFunction) == sizeof(FunctionCallStats), "keep the file struct and the tracker struct equal");
+
+  for (uint32_t i = 0; i < g_ThreadCount; ++i)
+  {
+    ThreadTracker* tracker = g_ThreadTrackers[i];
+    if (!tracker)
+      continue;
+
+    CallTracker& calls = tracker->m_Calls;
+    calls.FinishAll();
+
+    const CallTotals& totals = calls.Totals();
+    info->m_Calls += totals.m_Calls;
+    info->m_PartialCalls += totals.m_PartialCalls;
+    info->m_Returns += totals.m_Returns;
+    info->m_Mismatches += totals.m_Mismatches;
+    if (totals.m_MaxDepth > info->m_MaxDepth)
+      info->m_MaxDepth = totals.m_MaxDepth;
+    ++info->m_Threads;
+
+    calls.ForEachFunction([&](const FunctionCallStats& s)
+    {
+      SerializedCallFunction& d = (*functions)[s.m_Rip];
+      d.m_Rip = s.m_Rip;
+      d.m_Calls += s.m_Calls;
+      d.m_PartialCalls += s.m_PartialCalls;
+      d.m_Instructions += s.m_Instructions;
+      d.m_SelfLines += s.m_SelfLines;
+      d.m_SelfUsedBytes += s.m_SelfUsedBytes;
+      d.m_SelfReadBytes += s.m_SelfReadBytes;
+      d.m_SelfWrittenBytes += s.m_SelfWrittenBytes;
+      d.m_InclLines += s.m_InclLines;
+      d.m_InclUsedBytes += s.m_InclUsedBytes;
+      d.m_InclWrittenBytes += s.m_InclWrittenBytes;
+      for (uint32_t b = 0; b < kCallUtilBins; ++b)
+      {
+        d.m_SelfUtil[b] += s.m_SelfUtil[b];
+        d.m_InclUtil[b] += s.m_InclUtil[b];
+      }
+      for (uint32_t b = 0; b < kCallLog2Bins; ++b)
+        d.m_InclLinesLog2[b] += s.m_InclLinesLog2[b];
+      for (uint32_t b = 0; b < kCallByteBins; ++b)
+        d.m_SelfLineBytes[b] += s.m_SelfLineBytes[b];
+      if (s.m_MaxInclLines > d.m_MaxInclLines)
+        d.m_MaxInclLines = s.m_MaxInclLines;
+      if (s.m_MaxSelfLines > d.m_MaxSelfLines)
+        d.m_MaxSelfLines = s.m_MaxSelfLines;
+    });
+
+    calls.ForEachPath([&](const PathCallStats& s)
+    {
+      SerializedCallPath& d = (*paths)[std::make_pair(s.m_Rip, s.m_Path)];
+      d.m_Rip = s.m_Rip;
+      d.m_Calls += s.m_Calls;
+      d.m_PartialCalls += s.m_PartialCalls;
+      d.m_SelfLines += s.m_SelfLines;
+      d.m_SelfUsedBytes += s.m_SelfUsedBytes;
+      d.m_InclLines += s.m_InclLines;
+      d.m_InclUsedBytes += s.m_InclUsedBytes;
+    });
+
+    calls.Release();
+    tracker->m_Slab.Release();
+  }
+  info->m_Paths = g_CallPathsReady ? g_CallPaths.Count() : 0;
+}
+
 namespace
 {
   template<typename T> void WriteHelper(FILE* f, const T& val)
@@ -847,7 +1005,8 @@ __declspec(dllexport)
 void CacheSimEndCapture(bool save)
 {
   using namespace CacheSim;
-  g_TraceEnabled = 0;
+  // A full barrier: a trap handler that sets its m_Busy flag after this exchange sees that tracing is off.
+  AtomicExchange(&g_TraceEnabled, 0);
 
   DisableTrapFlag();
 
@@ -864,10 +1023,28 @@ void CacheSimEndCapture(bool save)
   // we need our handler to stay in effect.
 
 
+  // Wait for trap handlers that still use their trackers. Wait before the lock: a handler can
+  // wait for the lock while it holds its tracker.
+  for (uint32_t i = 0; i < kMaxThreads; ++i)
+  {
+    if (ThreadTracker* tracker = g_ThreadTrackers[i])
+    {
+      while (tracker->m_Busy)
+        IG_ThreadYield();
+    }
+  }
+
   AutoSpinLock lock;
 
   // End the residencies of all lines that are still cached, so that their bytes count.
   g_Cache.FlushAll();
+
+  // Per-call data of all threads. Frames that are still open end as partial calls.
+  std::unordered_map<uint64_t, SerializedCallFunction> call_functions;
+  std::map<std::pair<uint64_t, uint32_t>, SerializedCallPath> call_paths;
+  SerializedCallInfo call_info;
+  memset(&call_info, 0, sizeof call_info);
+  HarvestTrackers(&call_functions, &call_paths, &call_info);
 
   char filename[512];
   GetCaptureFilename(filename, ARRAY_SIZE(filename));
@@ -967,10 +1144,31 @@ void CacheSimEndCapture(bool save)
     }
     align();
 
-    // Write raw values for stack frames
+    // Version 2 stack data: for each call path, its return addresses (innermost first) and a 0.
+    std::vector<uint64_t> frames;
+    std::vector<uint32_t> path_offsets(g_CallPaths.Count(), ~0u);
+    auto stack_offset = [&](uint32_t path) -> uint32_t
+    {
+      if (path >= path_offsets.size())
+        path = 0;
+      uint32_t& offset = path_offsets[path];
+      if (offset == ~0u)
+      {
+        offset = uint32_t(frames.size());
+        for (uint32_t id = path; id != 0; id = g_CallPaths.Parent(id))
+          frames.push_back(g_CallPaths.ReturnAddress(id));
+        frames.push_back(0);
+      }
+      return offset;
+    };
+    for (const RipKey& key : g_Stats.Keys())
+      stack_offset(key.m_StackOffset);
+    for (const auto& entry : call_paths)
+      stack_offset(entry.first.second);
+
     frame_offset.Update(uint32_t(FileTell(f)));
-    frame_count.Update(g_StackData.m_Count);
-    wdata(g_StackData.m_Frames, g_StackData.m_Count * sizeof g_StackData.m_Frames[0]);
+    frame_count.Update(uint32_t(frames.size()));
+    wdata(frames.data(), frames.size() * sizeof frames[0]);
 
     align();
     // Write stats
@@ -982,7 +1180,7 @@ void CacheSimEndCapture(bool save)
     {
       const RipStats& value = *g_Stats.Find(key);
       welem(key.m_Rip);
-      welem(key.m_StackOffset);
+      welem(stack_offset(key.m_StackOffset));
       wdata(value.m_Stats, sizeof value.m_Stats);
       welem(static_cast<uint32_t>(0));
       if (value.m_Fill || value.m_L3Hits)
@@ -990,7 +1188,7 @@ void CacheSimEndCapture(bool save)
     }
 
     // ---- Version 3 sections ----
-    SerializedSection sections[8];
+    SerializedSection sections[16];
     uint32_t section_count = 0;
 
     auto begin_section = [&](uint32_t type, uint32_t element_size, uint64_t count)
@@ -1087,6 +1285,21 @@ void CacheSimEndCapture(bool save)
     begin_section(kSectionThreads, sizeof(SerializedThread), g_ThreadCount);
     wdata(g_Threads, g_ThreadCount * sizeof(SerializedThread));
 
+    begin_section(kSectionCallFunctions, sizeof(SerializedCallFunction), call_functions.size());
+    for (const auto& entry : call_functions)
+      welem(entry.second);
+
+    begin_section(kSectionCallPaths, sizeof(SerializedCallPath), call_paths.size());
+    for (const auto& entry : call_paths)
+    {
+      SerializedCallPath path = entry.second;
+      path.m_StackIndex = stack_offset(entry.first.second);
+      welem(path);
+    }
+
+    begin_section(kSectionCallInfo, sizeof(SerializedCallInfo), 1);
+    welem(call_info);
+
     align();
     extension.m_Magic = kExtensionMagic;
     extension.m_SectionCount = section_count;
@@ -1106,11 +1319,12 @@ void CacheSimEndCapture(bool save)
   }
 
   g_Stats.FreeAll();
-  g_Stacks.FreeAll();
   g_RipHistograms.FreeAll();
   g_CaptureAllocator.FreeAll();
-
-  VirtualMemoryFree(g_StackData.m_Frames, g_StackData.m_ReserveCount);
-  memset(&g_StackData, 0, sizeof g_StackData);
+  if (g_CallPathsReady)
+  {
+    g_CallPaths.Release();
+    g_CallPathsReady = false;
+  }
   memset(&g_ModuleList, 0, sizeof g_ModuleList);
 }

@@ -46,8 +46,6 @@ set(SRC_FILES
   CacheSimCommon.inl
   CacheSimData.h
   GenericHashTable.h
-  Md5.cpp
-  Md5.h
   Platform.h
   Precompiled.cpp
   Precompiled.h

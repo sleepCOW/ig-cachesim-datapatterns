@@ -386,6 +386,10 @@ namespace CacheSim
   void CallTracker::PushPendingCall(CallPathTable& paths, uint64_t rip, uint64_t rsp)
   {
     m_PendingCall = false;
+    // After a CALL, RSP is 8 lower. Other values mean that the callee already returned while
+    // the handler did not look (code that it skips), so there is no frame to start.
+    if (rsp != m_PendingRsp - 8)
+      return;
     const uint32_t parent = m_Depth ? m_Frames[m_Depth - 1].m_Path : 0;
     Frame f;
     memset(&f, 0, sizeof f);
