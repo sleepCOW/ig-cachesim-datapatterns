@@ -27,6 +27,7 @@ namespace CacheSimAnalysis
     uint64_t m_WrittenBytes = 0;
     uint64_t m_UnusedPrefetches = 0;
     uint64_t m_StackFills = 0;
+    uint64_t m_Invalidated = 0;         ///< Data fills that a write of another core ended: false or true sharing.
 
     uint64_t FetchedBytes() const { return m_Fills * 64; }
     uint64_t WastedBytes() const { return FetchedBytes() - m_UsedBytes; }
@@ -47,7 +48,8 @@ namespace CacheSimAnalysis
     uint64_t m_PrefetchHitL2 = 0;
     FillCounters m_Fill[kLevelCount];
 
-    void AddNode(const CacheSim::SerializedNode& node, const CacheSim::SerializedNodeFill* fill);
+    void AddNode(const CacheSim::SerializedNode& node, const CacheSim::SerializedNodeFill* fill,
+                 const CacheSim::SerializedNodeInvalidation* invalidation);
     void Add(const Counters& o);
   };
 

@@ -169,6 +169,7 @@ namespace CacheSimAnalysis
       case SortKey::kInstructions:      return double(f.m_Self.m_Instructions);
       case SortKey::kMisses:            return double(f.m_Self.m_L2DMisses);
       case SortKey::kUnusedPrefetches:  return double(fill.m_UnusedPrefetches);
+      case SortKey::kInvalidated:       return double(fill.m_Invalidated);
       }
       return 0;
     }
@@ -203,6 +204,7 @@ namespace CacheSimAnalysis
       j.KeyUInt("written_bytes", f.m_WrittenBytes);
       j.KeyUInt("unused_prefetches", f.m_UnusedPrefetches);
       j.KeyUInt("stack_fills", f.m_StackFills);
+      j.KeyUInt("invalidated_fills", f.m_Invalidated);
       if (histogram)
       {
         j.Key("used_bytes_per_fill");
@@ -282,6 +284,23 @@ namespace CacheSimAnalysis
       j.EndObject();
     }
 
+    /// "calls" key of the totals, when the capture has per-call data.
+    void WriteCallTotals(JsonWriter& j, const Model& m)
+    {
+      if (!m.Summary().m_HasCallData)
+        return;
+      const SerializedCallInfo& ci = m.Summary().m_CallInfo;
+      j.Key("calls");
+      j.BeginObject();
+      j.KeyUInt("complete", ci.m_Calls);
+      j.KeyUInt("partial", ci.m_PartialCalls);
+      j.KeyUInt("paths", ci.m_Paths);
+      j.KeyUInt("max_depth", ci.m_MaxDepth);
+      j.KeyUInt("return_mismatches", ci.m_Mismatches);
+      j.KeyNumber("density", m.CallTotals().InclDensity());
+      j.EndObject();
+    }
+
     void WriteDefinitions(JsonWriter& j)
     {
       j.BeginObject();
@@ -294,6 +313,7 @@ namespace CacheSimAnalysis
       j.KeyString("attribution", "A fill counts for the instruction (and its call path) that caused the fill, also when other code uses the line later.");
       j.KeyString("self", "Counters of the instructions of the function itself. 'inclusive' adds the callees.");
       j.KeyString("l2_data_misses", "Legacy counter: data accesses that missed all simulated cache levels.");
+      j.KeyString("invalidated_fills", "Fills that ended because another core wrote the line. With few used bytes per fill, the cores write different bytes of one line: false sharing. With many used bytes, they share the data: true sharing.");
       j.KeyString("calls", "Per-call data density. A call starts at the first instruction after a CALL and ends at its return. 'lines' are the distinct cache lines that the call touched (with callees), 'density' = used bytes / (lines * 64). Independent of the cache model. Stack lines are not counted.");
       j.KeyString("self_density", "Density of the lines that the instructions of the function itself touched, without callees.");
       j.KeyString("partial_calls", "Calls that started before the capture or ended after it. They are not in the per-call statistics.");
@@ -730,14 +750,29 @@ namespace CacheSimAnalysis
 
     void LevelSummary(Out& out, const Model& m, Level level)
     {
+    /// Rare fill events of a level, or "" when none occurred.
+    std::string FillEventsText(const FillCounters& f)
+    {
+      std::string text;
+      if (f.m_UnusedPrefetches || f.m_StackFills)
+        text = "Unused prefetches " + FormatCount(f.m_UnusedPrefetches) + "   Stack fills " + FormatCount(f.m_StackFills);
+      if (f.m_Invalidated)
+      {
+        text += std::string(text.empty() ? "" : "   ") + "Ended by a write of another core " + FormatCount(f.m_Invalidated) + " (" +
+                FormatPercent(f.m_Fills ? double(f.m_Invalidated) / double(f.m_Fills) : 0.0) + " of the fills)";
+      }
+      return text;
+    }
+
       const FillCounters& f = m.Totals().m_Fill[level];
       const Distribution d = m.TotalUsedBytes(level).Summary();
       out.Heading(level == kLevelMemory ? "Data fetched from memory (memory fills, stack lines not included)" : "L1 data fills");
       out.Line("Fills " + FormatCount(f.m_Fills) + "   Fetched " + FormatBytes(f.FetchedBytes()) + "   Used " + FormatBytes(f.m_UsedBytes) +
                "   Utilization " + FormatPercent(f.Utilization()) + "   Wasted " + FormatBytes(f.WastedBytes()));
       out.Line("Used bytes per fill: " + DistributionText(d));
-      if (f.m_UnusedPrefetches || f.m_StackFills)
-        out.Line("Unused prefetches " + FormatCount(f.m_UnusedPrefetches) + "   Stack fills " + FormatCount(f.m_StackFills));
+      const std::string events = FillEventsText(f);
+      if (!events.empty())
+        out.Line(events);
       out.Blank();
     }
 
@@ -807,6 +842,7 @@ namespace CacheSimAnalysis
       { "misses", SortKey::kMisses }, { "prefetch", SortKey::kUnusedPrefetches },
     };
     for (const auto& n : kNames)
+      { "invalidated", SortKey::kInvalidated }, { "sharing", SortKey::kInvalidated },
     {
       if (text == n.first)
       {
@@ -830,6 +866,7 @@ namespace CacheSimAnalysis
     case SortKey::kUnusedPrefetches:  return "prefetch";
     }
     return "wasted";
+    case SortKey::kInvalidated:       return "invalidated";
   }
 
   std::string SourceLine(const std::string& file, uint32_t line)
@@ -879,6 +916,7 @@ namespace CacheSimAnalysis
       WriteFill(j, m.Totals().m_Fill[kLevelL1], &m.TotalUsedBytes(kLevelL1), true);
       j.EndObject();
       j.KeyString("sort", SortKeyName(o.m_Sort));
+      WriteCallTotals(j, m);
       j.KeyString("level", LevelName(o.m_Level));
       j.Key("functions");
       j.BeginArray();
@@ -910,6 +948,34 @@ namespace CacheSimAnalysis
 
     if (m.Summary().m_HasCallData)
     {
+    if (const uint64_t lost = m.Totals().m_Fill[kLevelL1].m_Invalidated)
+    {
+      ReportOptions sharing = o;
+      sharing.m_Sort = SortKey::kInvalidated;
+      sharing.m_Level = kLevelL1;
+      const std::vector<uint32_t> ranked = RankFunctions(m, sharing);
+      Table t;
+      t.AddColumn("Function", Table::kLeft, 56);
+      t.AddColumn("Lost fills", Table::kRight);
+      t.AddColumn("Of its L1 fills", Table::kRight);
+      t.AddColumn("Used B p50", Table::kRight);
+      for (size_t i = 0; i < ranked.size() && i < 5; ++i)
+      {
+        const Function& f = m.Functions()[ranked[i]];
+        const FillCounters& fill = f.m_Self.m_Fill[kLevelL1];
+        if (!fill.m_Invalidated)
+          break;
+        const Distribution d = f.m_UsedBytes[kLevelL1].Summary();
+        t.AddRow({ f.m_Name, FormatCount(fill.m_Invalidated), FormatPercent(double(fill.m_Invalidated) / double(fill.m_Fills)),
+                   d.m_Count ? std::to_string(d.m_P50) : std::string("-") });
+      }
+      out.Heading("Sharing between cores (L1 fills that a write of another core ended)");
+      out.Line(FormatCount(lost) + " of " + FormatCount(m.Totals().m_Fill[kLevelL1].m_Fills) + " L1 data fills");
+      out.TableOut(t);
+      out.Line("Few used bytes per fill: the cores write different bytes of one line (false sharing). Many: they share the data.");
+      out.Blank();
+    }
+
       const SerializedCallInfo& ci = m.Summary().m_CallInfo;
       out.Heading("Calls (data lines that each call touched)");
       out.Line("Complete calls " + FormatCount(ci.m_Calls) + "   Partial " + FormatCount(ci.m_PartialCalls) + "   Call paths " + FormatCount(ci.m_Paths) +
@@ -1006,8 +1072,9 @@ namespace CacheSimAnalysis
                "   Utilization " + FormatPercent(fill.Utilization()) + "   Wasted " + FormatBytes(fill.WastedBytes()) +
                "   Written " + FormatBytes(fill.m_WrittenBytes));
       out.Line("Used bytes per fill: " + DistributionText(f.m_UsedBytes[level].Summary()));
-      if (fill.m_UnusedPrefetches || fill.m_StackFills)
-        out.Line("Unused prefetches " + FormatCount(fill.m_UnusedPrefetches) + "   Stack fills " + FormatCount(fill.m_StackFills));
+      const std::string events = FillEventsText(fill);
+      if (!events.empty())
+        out.Line(events);
       out.Blank();
     }
 
@@ -1465,19 +1532,7 @@ namespace CacheSimAnalysis
     WriteFill(j, m.Totals().m_Fill[kLevelL1], &m.TotalUsedBytes(kLevelL1), true);
     j.KeyUInt("instructions", m.Totals().m_Instructions);
     j.KeyUInt("l2_data_misses", m.Totals().m_L2DMisses);
-    if (m.Summary().m_HasCallData)
-    {
-      const SerializedCallInfo& ci = m.Summary().m_CallInfo;
-      j.Key("calls");
-      j.BeginObject();
-      j.KeyUInt("complete", ci.m_Calls);
-      j.KeyUInt("partial", ci.m_PartialCalls);
-      j.KeyUInt("paths", ci.m_Paths);
-      j.KeyUInt("max_depth", ci.m_MaxDepth);
-      j.KeyUInt("return_mismatches", ci.m_Mismatches);
-      j.KeyNumber("density", m.CallTotals().InclDensity());
-      j.EndObject();
-    }
+    WriteCallTotals(j, m);
     j.EndObject();
 
     // Functions: all with fills or work, detailed for the top ones.

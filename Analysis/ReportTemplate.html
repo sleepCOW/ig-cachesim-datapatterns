@@ -279,6 +279,8 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
 
   // ---- Header --------------------------------------------------------------------------------------
   var cap = R.capture;
+  // Fills that a write of another core ended exist only in captures with more than one traced core.
+  var hasSharing = !!(R.totals && R.totals.l1 && R.totals.l1.invalidated_fills);
   $("subtitle").textContent = baseName(cap.file) + "  ·  " + cap.model + "  ·  " + fmtCount(cap.instructions) + " instructions" +
     (cap.duration_seconds != null ? "  ·  " + cap.duration_seconds.toFixed(1) + " s" : "");
   document.title = "CacheSim " + baseName(cap.file);
@@ -317,6 +319,19 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
       h += card("Call paths", fmtCount(tc.paths), "max depth " + tc.max_depth);
       h += card("Return mismatches", fmtCount(tc.return_mismatches), "longjmp or unwinding");
       h += "</div>";
+    }
+    if (hasSharing) {
+      var lost = R.functions.filter(function (f) { return f.l1.invalidated_fills; })
+        .sort(function (a, b) { return b.l1.invalidated_fills - a.l1.invalidated_fills; }).slice(0, 5);
+      h += "<h2>Sharing between cores</h2><div class=\"panel\"><div class=\"muted\" style=\"margin-bottom:8px\">" + fmtCount(l1.invalidated_fills) + " of " +
+        fmtCount(l1.fills) + " L1 data fills ended because another core wrote the line. Few used bytes per fill: the cores write different bytes of one line " +
+        "(false sharing). Many: they share the data.</div><table><thead><tr><th class=\"l\">Function</th><th>Lost fills</th><th>Of its L1 fills</th><th>Used B p50</th></tr></thead><tbody>";
+      lost.forEach(function (f) {
+        var d = f.l1.used_bytes_per_fill;
+        h += "<tr data-fn=\"" + R.functions.indexOf(f) + "\"><td class=\"l name\" title=\"" + esc(f.name) + "\">" + esc(label(f.name)) + "</td><td>" +
+          fmtCount(f.l1.invalidated_fills) + "</td><td>" + fmtPct(f.l1.invalidated_fills / f.l1.fills) + "</td><td>" + (d && d.count ? d.p50 : "-") + "</td></tr>";
+      });
+      h += "</tbody></table></div>";
     }
 
     h += "<div class=\"grid2\"><div><h2>Used bytes per memory fill</h2><div class=\"panel\">" + histogramSvg(mem.used_bytes_histogram || [], "Used bytes per memory fill") +
@@ -365,6 +380,7 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
     { key: "cdensity", title: "Density/call" },
     { key: "strip", title: "Bytes in line", cls: "l", nosort: true }
   ];
+  if (hasSharing) columns.splice(8, 0, { key: "lost", title: "Lost to writes" });
   function fvalue(f, key) {
     var L = f[fstate.level];
     switch (key) {
@@ -376,6 +392,7 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
       case "mode": return L.used_bytes_per_fill ? L.used_bytes_per_fill.mode : -1;
       case "instructions": return f.instructions;
       case "misses": return f.l2_data_misses;
+      case "lost": return L.invalidated_fills || 0;
       case "calls": return f.calls ? f.calls.calls : 0;
       case "cdensity": return f.calls && f.calls.calls ? f.calls.density : -1;
     }
@@ -405,11 +422,12 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
       html += "<tr data-fn=\"" + i + "\"" + (i === fstate.selected ? " class=\"sel\"" : "") + "><td class=\"l name\" title=\"" + esc(f.name) + "\">" + esc(label(f.name)) +
         "<span class=\"mod\">" + esc(f.module) + "</span></td><td>" + fmtCount(L.fills) + "</td><td>" + utilCell(L.utilization, L.fills) + "</td><td>" +
         fmtBytes(L.wasted_bytes) + "</td><td>" + (d && d.count ? d.p50 : "-") + "</td><td>" + (d && d.count ? d.mode : "-") + "</td><td>" + fmtCount(f.instructions) +
-        "</td><td>" + fmtCount(f.l2_data_misses) + "</td><td>" + (f.calls ? fmtCount(f.calls.calls) : "-") + "</td><td>" +
+        "</td><td>" + fmtCount(f.l2_data_misses) + (hasSharing ? "</td><td>" + fmtCount(L.invalidated_fills || 0) : "") +
+        "</td><td>" + (f.calls ? fmtCount(f.calls.calls) : "-") + "</td><td>" +
         (f.calls && f.calls.calls ? utilCell(f.calls.density, f.calls.calls) : "<span class=\"muted\">-</span>") + "</td><td class=\"l\">" + byteStrip(f.byte_use) + "</td></tr>";
     });
     if (rows.length > fstate.shown)
-      html += "<tr id=\"more\"><td class=\"l\" colspan=\"11\"><a style=\"color:var(--accent);cursor:pointer\">Show " + Math.min(300, rows.length - fstate.shown) + " more</a></td></tr>";
+      html += "<tr id=\"more\"><td class=\"l\" colspan=\"" + columns.length + "\"><a style=\"color:var(--accent);cursor:pointer\">Show " + Math.min(300, rows.length - fstate.shown) + " more</a></td></tr>";
     $("ftable").tBodies[0].innerHTML = html;
   }
   $("ftable").addEventListener("click", function (e) {
@@ -447,6 +465,7 @@ dl.defs dd { margin: 2px 0 0 0; color: var(--text); }
         d.count ? "min " + d.min + ", p10 " + d.p10 + ", p90 " + d.p90 + ", max " + d.max + ", mode " + d.mode : "") +
       card("Written", fmtBytes(L.written_bytes), "of the used bytes") +
       card("Unused prefetches", fmtCount(L.unused_prefetches), "stack fills " + fmtCount(L.stack_fills)) +
+      (L.invalidated_fills ? card("Lost to other cores", fmtCount(L.invalidated_fills), fmtPct(L.invalidated_fills / L.fills) + " of the fills ended by a write of another core") : "") +
       "</div>";
   }
 

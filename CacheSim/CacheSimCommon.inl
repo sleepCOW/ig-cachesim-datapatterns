@@ -128,6 +128,7 @@ namespace CacheSim
     uint64_t  m_WrittenBytes[kFillLevels];
     uint32_t  m_UnusedPrefetches[kFillLevels];
     uint32_t  m_StackFills[kFillLevels];
+    uint32_t  m_Invalidated[kFillLevels];     ///< Data fills that a write of another core ended.
   };
 
   struct RipStats
@@ -368,6 +369,8 @@ namespace CacheSim
         fill->m_WrittenBytes[level] += written;
         if (unused_prefetch)
           ++fill->m_UnusedPrefetches[level];
+        if (e.m_Flags & kResidencyInvalidated)
+          ++fill->m_Invalidated[level];
 
         RipFillHistogram* histogram = g_RipHistograms.Insert(node->m_Rip);
         ++histogram->m_UsedBytes[level][used];
@@ -1436,6 +1439,32 @@ void CacheSimEndCapture(bool save)
               node.m_StackFills[level] = fill->m_StackFills[level];
             }
           }
+          welem(node);
+        }
+        ++node_index;
+      }
+    }
+
+    {
+      auto invalidated = [](const NodeFillStats* fill) { return fill && (fill->m_Invalidated[kFillL1] || fill->m_Invalidated[kFillMemory]); };
+      uint32_t invalidation_count = 0;
+      for (const RipKey& key : g_Stats.Keys())
+      {
+        if (invalidated(g_Stats.Find(key)->m_Fill))
+          ++invalidation_count;
+      }
+      begin_section(kSectionNodeInvalidations, sizeof(SerializedNodeInvalidation), invalidation_count);
+      uint32_t node_index = 0;
+      for (const RipKey& key : g_Stats.Keys())
+      {
+        const NodeFillStats* fill = g_Stats.Find(key)->m_Fill;
+        if (invalidated(fill))
+        {
+          SerializedNodeInvalidation node;
+          memset(&node, 0, sizeof node);
+          node.m_NodeIndex = node_index;
+          for (uint32_t level = 0; level < kFillLevels; ++level)
+            node.m_Fills[level] = fill->m_Invalidated[level];
           welem(node);
         }
         ++node_index;

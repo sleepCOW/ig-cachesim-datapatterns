@@ -24,6 +24,7 @@ namespace CacheSimAnalysis
     kInstructions,
     kMisses,          ///< Legacy L2 data misses.
     kUnusedPrefetches,
+    kInvalidated,     ///< Fills that a write of another core ended: false or true sharing.
   };
 
   bool ParseSortKey(const std::string& text, SortKey* key);

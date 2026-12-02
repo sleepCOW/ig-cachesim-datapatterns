@@ -21,9 +21,10 @@ namespace CacheSimAnalysis
     m_WrittenBytes += o.m_WrittenBytes;
     m_UnusedPrefetches += o.m_UnusedPrefetches;
     m_StackFills += o.m_StackFills;
+    m_Invalidated += o.m_Invalidated;
   }
 
-  void Counters::AddNode(const SerializedNode& node, const SerializedNodeFill* fill)
+  void Counters::AddNode(const SerializedNode& node, const SerializedNodeFill* fill, const SerializedNodeInvalidation* invalidation)
   {
     m_Instructions += node.m_Stats[kInstructionsExecuted];
     m_D1Hits += node.m_Stats[kD1Hit];
@@ -44,6 +45,11 @@ namespace CacheSimAnalysis
         m_Fill[l].m_UnusedPrefetches += fill->m_UnusedPrefetches[l];
         m_Fill[l].m_StackFills += fill->m_StackFills[l];
       }
+    }
+    if (invalidation)
+    {
+      for (uint32_t l = 0; l < kLevelCount; ++l)
+        m_Fill[l].m_Invalidated += invalidation->m_Fills[l];
     }
   }
 
@@ -254,6 +260,15 @@ namespace CacheSimAnalysis
           node_fill[fills[i].m_NodeIndex] = &fills[i];
       }
     }
+    std::vector<const SerializedNodeInvalidation*> node_invalidation(node_count, nullptr);
+    if (const SerializedNodeInvalidation* invalidations = file.GetSection<SerializedNodeInvalidation>(kSectionNodeInvalidations, &count))
+    {
+      for (uint64_t i = 0; i < count; ++i)
+      {
+        if (invalidations[i].m_NodeIndex < node_count)
+          node_invalidation[invalidations[i].m_NodeIndex] = &invalidations[i];
+      }
+    }
 
     m_Tree.clear();
     m_Tree.emplace_back();   // Root.
@@ -268,21 +283,21 @@ namespace CacheSimAnalysis
       const uint32_t function = FunctionFor(symbol, node.m_Rip, modules);
       Function& f = m_Functions[function];
 
-      f.m_Self.AddNode(node, node_fill[i]);
-      m_Totals.AddNode(node, node_fill[i]);
+      f.m_Self.AddNode(node, node_fill[i], node_invalidation[i]);
+      m_Totals.AddNode(node, node_fill[i], node_invalidation[i]);
       if (symbol)
       {
         if (!symbol->m_File.empty() && f.m_File.empty())
           f.m_File = symbol->m_File;
         if (symbol->m_Line && (!f.m_FirstLine || symbol->m_Line < f.m_FirstLine))
           f.m_FirstLine = symbol->m_Line;
-        f.m_Lines[symbol->m_Line].AddNode(node, node_fill[i]);
+        f.m_Lines[symbol->m_Line].AddNode(node, node_fill[i], node_invalidation[i]);
       }
       rips_per_function.emplace(node.m_Rip, function);
 
       const uint32_t parent = ChainNode(file, node.m_StackIndex, modules);
       const uint32_t leaf = TreeChild(parent, function);
-      m_Tree[leaf].m_Self.AddNode(node, node_fill[i]);
+      m_Tree[leaf].m_Self.AddNode(node, node_fill[i], node_invalidation[i]);
     }
 
     for (const auto& entry : rips_per_function)

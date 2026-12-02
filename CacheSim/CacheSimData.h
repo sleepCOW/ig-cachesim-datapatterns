@@ -97,6 +97,7 @@ namespace CacheSim
     kSectionAllocations         = 9,   ///< SerializedAllocation for each tracked allocation on a touched page.
     kSectionAllocationTags      = 10,  ///< Tag names: zero-terminated UTF-8 strings in tag ID order. ID 0 is "".
     kSectionPages               = 11,  ///< SerializedPage for each touched 4 KB page.
+    kSectionNodeInvalidations   = 12,  ///< SerializedNodeInvalidation for each node with data fills that another core ended.
   };
 
   enum AllocationFlags : uint32_t
@@ -175,6 +176,15 @@ namespace CacheSim
     uint32_t m_StackFills[kFillLevels];
   };
   static_assert(sizeof(SerializedNodeFill) == 72, "bump version if you're changing this");
+
+  /// Data fills of one node that ended because another core wrote the line: false or true sharing.
+  struct SerializedNodeInvalidation
+  {
+    uint32_t m_NodeIndex;             ///< Index into the version 2 stats array.
+    uint32_t m_Reserved;
+    uint64_t m_Fills[kFillLevels];
+  };
+  static_assert(sizeof(SerializedNodeInvalidation) == 24, "bump version if you're changing this");
 
   /// Data fills of one instruction address (all call stacks).
   struct SerializedRipFillHistogram
