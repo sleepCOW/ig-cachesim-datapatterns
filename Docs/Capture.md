@@ -28,6 +28,9 @@ loads the DLL at run time, so the program does not link to it.
 (raylib is an example), put the CacheSim calls in a separate source file. See
 `Examples/RaylibSwarm/SwarmCacheSim.cpp`.
 
+For an Unreal Engine game, use the hooks in `Integrations/Unreal`. They load the DLL with the
+engine API and do not include `Windows.h`. See [Unreal Engine](Unreal.md).
+
 Environment variables
 ---------------------
 

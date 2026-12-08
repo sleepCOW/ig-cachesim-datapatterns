@@ -1,0 +1,215 @@
+Unreal Engine
+=============
+
+The hooks in `Integrations/Unreal` add CacheSim captures to an Unreal Engine game. You add start
+and end calls to the C++ code, build the game executable, and start it with `-CacheSim`. The hooks
+load `CacheSim.dll` at run time. Without `-CacheSim`, they do nothing.
+
+The hooks need no plugin and no change to `.uproject`, `.Build.cs` or `.Target.cs` files. So you
+can build an instrumented executable and put it into a packaged build, for example a build from
+the build machine or from Steam.
+
+The hooks use the Unreal Engine 5.8 API.
+
+Why not a plugin
+----------------
+
+A packaged game reads its list of plugins from the `*.upluginmanifest` files and the `.uproject`
+file of the build (`FPluginManager::ReadAllPlugins` in `PluginManager.cpp`). A new executable does
+not change these files. So a plugin that only the new executable has stays disabled, and its
+module does not start. Source files in a module that the build already has do not have this
+problem.
+
+Install
+-------
+
+The hooks are two files:
+
+| File | Content |
+|------|---------|
+| `Core/Public/ProfilingDebugging/CacheSimCapture.h` | The API. |
+| `Core/Private/ProfilingDebugging/CacheSimCapture.cpp` | Loads `CacheSim.dll` and controls the trace. On platforms other than Windows, the functions do nothing. |
+
+### In the engine (recommended)
+
+All engine and game modules depend on Core, so any C++ file can start a capture. This needs a
+source build of the engine.
+
+1. Copy the folder `Integrations/Unreal/Core` into `Engine/Source/Runtime` of the engine. The two files go into the folders of Core, next to the hooks of the other profilers.
+2. Build the game target. Only Core and the files that you change compile again.
+
+### In a game module
+
+Use this way when you cannot change the engine. Then only the code of this module can start a
+capture.
+
+1. Copy `Core/Public/ProfilingDebugging` into the `Public` folder of the module.
+2. Copy `Core/Private/ProfilingDebugging` into the `Private` folder of the module.
+3. In `CacheSimCapture.h`, change `#define CACHESIM_API CORE_API` to the export macro of the module, for example `#define CACHESIM_API MYGAME_API`.
+
+### CacheSim.dll
+
+Build CacheSim (see the [README](../README.md)). Then put `build/bin/Release/CacheSim.dll` next to
+the game executable, for example in `<Build>/<Game>/Binaries/Win64`. Or give its path with
+`-CacheSimDll=<path>`.
+
+Use
+---
+
+Include the header in each C++ file that starts a capture:
+
+```cpp
+#include "ProfilingDebugging/CacheSimCapture.h"
+```
+
+### Capture whole frames
+
+This needs no code change. Start the game with:
+
+```
+MyGame.exe -CacheSim -CacheSimFrame=600 -CacheSimFrames=2
+```
+
+The capture starts at the start of frame 600 and ends at the start of frame 602. The frame number
+is `GFrameCounter`. In builds with a console, `CacheSim.CaptureFrames 2` captures the next 2 frames.
+
+### Capture a part of the code
+
+`BeginCapture` and `EndCapture` capture all code between the two calls, also across functions:
+
+```cpp
+UE::CacheSim::BeginCapture(TEXT("CrowdUpdate"));
+UpdateCrowd(DeltaTime);
+UE::CacheSim::EndCapture();
+```
+
+`CACHESIM_CAPTURE_SCOPE` captures one execution of a scope, but only when its name is armed:
+
+```cpp
+void UMyCrowdComponent::UpdateAgents(float DeltaTime)
+{
+	CACHESIM_CAPTURE_SCOPE(CrowdAgents);
+	// ...
+}
+```
+
+Arm the scope with `-CacheSimArm=CrowdAgents` on the command line, or with the console command
+`CacheSim.Arm CrowdAgents`. The next execution of the scope is captured, then the scope is not
+armed again. This rule lets you keep scopes in code that runs each frame: without it, each frame
+starts a capture.
+
+* Only one capture runs at a time. A `BeginCapture` during a capture returns false and does nothing.
+* `BeginCapture` blocks for about 1 second before the trace starts.
+* A capture can start after the engine reads the command line. Earlier calls return false.
+
+### Threads
+
+`-CacheSimThreads` selects the threads to trace and their simulated cores. The default is
+`GameThread:0`. The thread that calls `BeginCapture` is always traced.
+
+```
+MyGame.exe -CacheSim -CacheSimFrame=600 -CacheSimThreads="GameThread:0,RenderThread*:1,RHIThread:2,Foreground Worker*:3-7"
+```
+
+* An entry is a thread name with an optional core or core range. A `*` in the name matches any text.
+* The threads that match one entry get the cores of the range in turn.
+* An entry without a core takes the first free core.
+* Unreal names its task workers `Foreground Worker #N` and `Background Worker #N`. The log lists the threads that get a core.
+* Cores 0 to 3 share one Zen 2 core complex (L3) or one Jaguar module (L2). Cores 4 to 7 are the second group. Put the threads in the same groups as on the console.
+
+Each traced thread makes the capture slower. Trace the game thread first. Add more threads when
+you need them.
+
+### Allocations
+
+`UE::CacheSim::TrackAllocation(Address, Size, Tag)` gives a block of memory an owner in the memory
+view. `UntrackAllocation(Address)` removes it. See "Tracked allocations" in [Capture](Capture.md).
+
+### Options
+
+| Option | Default | Effect |
+|--------|---------|--------|
+| `-CacheSim` | off | Loads `CacheSim.dll` at the end of the engine start. Without it, the hooks do nothing. |
+| `-CacheSimModel=zen2\|jaguar` | `zen2` | CPU model. `zen2`: PS5 and Xbox Series. `jaguar`: PS4 and Xbox One. |
+| `-CacheSimThreads=<list>` | `GameThread:0` | Threads to trace and their simulated cores. |
+| `-CacheSimFrame=<N>` | none | Captures whole frames, from frame N. |
+| `-CacheSimFrames=<M>` | 1 | Number of frames for `-CacheSimFrame`. |
+| `-CacheSimArm=<names>` | none | Arms these capture scopes. Separate the names with commas. |
+| `-CacheSimOut=<folder>` | `Saved/Profiling/CacheSim` | Folder of the capture files. |
+| `-CacheSimDll=<path>` | `CacheSim.dll` | Path of `CacheSim.dll`. |
+
+| Console command | Effect |
+|-----------------|--------|
+| `CacheSim.CaptureFrames [N]` | Captures the next N whole frames. The default is 1. |
+| `CacheSim.Arm <names>` | Arms capture scopes for one capture each. |
+
+The capture file is `<Name>_<date>_<time>.csim` in the output folder. Frame captures have the
+name `Frame<N>`. The log category `LogCacheSim` writes the path of each capture file. The debugger
+output (`OutputDebugString`) gets the same line, also in Shipping builds that have no log. A tool
+such as DebugView shows it.
+
+Put an instrumented executable into a packaged build
+-----------------------------------------------------
+
+1. Sync the engine and the game to the changelist of the packaged build.
+2. Install the hooks, and add your start and end calls.
+3. Build the same target and configuration as the packaged build, with the same build settings.
+4. In `<Build>/<Game>/Binaries/Win64`, keep a copy of the original executable. Then put the new executable and its PDB file there.
+5. Put `CacheSim.dll` in the same folder.
+6. Start the executable directly, with the `-CacheSim` options. Do not start it through Steam or an anti-cheat launcher.
+7. Read the capture with `CacheSimReport`. It finds the PDB file next to the executable.
+
+The hooks add no reflected types, so the new executable works with the cooked data of the build.
+
+Read the capture
+----------------
+
+Use the path from the log line `LogCacheSim: Wrote the capture <path>`:
+
+```
+CacheSimReport <path>
+CacheSimReport <path> top --level l1
+CacheSimReport <path> export --html report.html --json report.json
+```
+
+To measure a change, capture the same frame before and after the change. Then run:
+
+```
+CacheSimReport <capture before> compare <capture after>
+```
+
+See [Reports](Reports.md) for all commands. AI agents can follow the agent guide in
+[.claude/skills/cachesim/SKILL.md](../.claude/skills/cachesim/SKILL.md).
+
+Limits in Unreal
+----------------
+
+* **Speed.** One traced thread runs about 1.25 M instructions per second. A game-thread frame of
+  10 ms has roughly 50 to 100 M instructions. So expect about 1 minute for each frame and each
+  traced thread.
+* **Timeouts.** The hooks suspend the hang and hitch detection during a capture. Online sessions
+  and network connections can still time out. Capture in a standalone, offline session.
+* **One long frame.** The game sees the capture as one very long frame. Gameplay code can react
+  to the large delta time after the capture.
+* **Debuggers and anti-cheat.** A debugger must not be attached: CacheSim then does not start the
+  capture. Anti-cheat software can block the trace.
+* **C++ exceptions.** Do not throw C++ exceptions during a capture. Unreal disables them by
+  default, but some third-party libraries use them.
+* **New threads.** Threads that start during a capture are not traced.
+* **AVX-512.** Unreal compiles ISPC code also for AVX-512 (`avx512skx`). On a CPU with AVX-512,
+  ISPC uses this code, and CacheSim counts its instructions as unknown. Check the decoder
+  coverage in the report. On a CPU without AVX-512, ISPC uses AVX2, which CacheSim decodes.
+* **Symbols.** The PDB file of a game executable is large, so the first report on a capture is
+  slow. Then CacheSimReport stores the symbols in the capture.
+
+Troubleshooting
+---------------
+
+| Problem | Cause and fix |
+|---------|---------------|
+| No `LogCacheSim` lines in the log | `-CacheSim` is not on the command line, or the build does not have the hooks. |
+| `Cannot load CacheSim.dll` | Put `CacheSim.dll` next to the game executable, or use `-CacheSimDll=<path>`. |
+| `does not have the CacheSim API of these hooks` | The DLL comes from another CacheSim version. Build CacheSim and the hooks from the same commit. |
+| `CacheSim did not start the capture` | A debugger is attached. Start the game without a debugger. |
+| `No thread matches` | A name in `-CacheSimThreads` is wrong. Use `*` in the name, for example `RenderThread*`. |
+| The report shows unknown instructions | The capture has AVX-512 code. See "Limits in Unreal". |
