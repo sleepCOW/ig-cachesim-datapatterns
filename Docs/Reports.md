@@ -172,6 +172,10 @@ side has no data.
 Changes to `cachesim-report/1` only add keys. A change that removes or renames a key needs a new
 schema name.
 
+The [agent guide](../.claude/skills/cachesim/SKILL.md) tells an AI agent the full workflow: how to
+check a capture, which commands answer which questions, how to find the cause of a number, how to
+compare two captures, and how to report the result. Claude Code loads it as the `cachesim` skill.
+
 A prompt for an AI agent can be as short as this:
 
 ```

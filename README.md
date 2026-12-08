@@ -57,18 +57,27 @@ printf("Capture: %s\n", cachesim.GetLastCaptureFile());
 CacheSimReport captures/Game_1764669300.csim
 CacheSimReport captures/Game_1764669300.csim function UpdateParticles
 CacheSimReport captures/Game_1764669300.csim export --html report.html --json report.json
+CacheSimReport captures/Game_1764669300.csim compare captures/Game_1764669400.csim
 ```
 
 The text output is for people. `--format json` and `export --json` give the same data in a
 stable schema for scripts and AI agents. The HTML report is one file without external resources.
+`compare` shows the change of each number between two captures, for example before and after a
+data layout change.
+
+For an Unreal Engine game, the hooks in `Integrations/Unreal` start and end captures with no
+plugin. See [Unreal Engine](Docs/Unreal.md).
 
 Documentation
 -------------
 
 * [Capture](Docs/Capture.md): the API, environment variables, threads, tracked allocations, speed and limits.
 * [Metrics](Docs/Metrics.md): what each number means and how CacheSim measures it.
-* [Reports](Docs/Reports.md): CacheSimReport commands, the HTML report and the JSON schema.
+* [Reports](Docs/Reports.md): CacheSimReport commands, the HTML report, the JSON schema and the compare view.
+* [Unreal Engine](Docs/Unreal.md): capture hooks for Unreal Engine games, with no plugin.
 * [Examples](Docs/Examples.md): example programs with known results, and the golden tests.
+* [Agent guide](.claude/skills/cachesim/SKILL.md): the workflow for AI agents: capture, check, read,
+  diagnose, compare and report. Claude Code loads it as the `cachesim` skill. See also [AGENTS.md](AGENTS.md).
 
 Source Code
 -----------
