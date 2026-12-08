@@ -144,7 +144,10 @@ namespace CacheSimAnalysis
         {
           const uint32_t r = RegionFor("Stack of thread " + std::to_string(threads[t].m_ThreadId), RegionKind::kStack);
           if (!m_Regions[r].m_AllocatedBytes)
+          {
             m_Regions[r].m_AllocatedBytes = threads[t].m_StackHigh - threads[t].m_StackLow;
+            m_Regions[r].m_Core = int32_t(threads[t].m_Core);
+          }
           return r;
         }
       }

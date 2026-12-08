@@ -85,6 +85,13 @@ if (CACHESIM_BUILD_EXAMPLES)
           $<TARGET_FILE:EdgeCases> $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden" ${model})
     endforeach ()
 
+    # Compare tests: capture one program two times, then check the compare report of the captures.
+    add_test(NAME Compare_LayoutPatterns_repeat
+      COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/Tools/compare_test.py"
+        $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden/compare_repeat"
+        "${CMAKE_SOURCE_DIR}/Tools/CompareChecks/LayoutPatterns_repeat.json" jaguar $<TARGET_FILE:LayoutPatterns>
+        "--base=" "--current=")
+
     # The swarm example exists only when CACHESIM_RAYLIB_DIR is set. Each layout gets its own work
     # directory because the capture name comes from the program name and the model.
     if (TARGET RaylibSwarm)
@@ -94,6 +101,12 @@ if (CACHESIM_BUILD_EXAMPLES)
             $<TARGET_FILE:RaylibSwarm> $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden/swarm_${layout}" jaguar
             --headless --layout ${layout} --frames 22 --capture-frame 20)
       endforeach ()
+      add_test(NAME Compare_RaylibSwarm_aos_to_split
+        COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/Tools/compare_test.py"
+          $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden/compare_swarm"
+          "${CMAKE_SOURCE_DIR}/Tools/CompareChecks/RaylibSwarm_aos_to_split.json" jaguar $<TARGET_FILE:RaylibSwarm>
+          "--base=--headless --layout aos --frames 22 --capture-frame 20"
+          "--current=--headless --layout split --frames 22 --capture-frame 20")
     endif ()
   endif ()
 endif ()

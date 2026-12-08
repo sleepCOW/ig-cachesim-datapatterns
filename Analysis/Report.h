@@ -77,6 +77,12 @@ namespace CacheSimAnalysis
   /// Self-contained HTML page with the JSON report embedded.
   std::string ReportHtml(const Model& model, const MemoryView* memory, const ReportOptions& options);
 
+  /// Compares two captures, for example before and after a data layout change. Functions match by
+  /// name, memory owners by kind and name, and stacks by their simulated core. Each change is the
+  /// current value minus the base value. The memory views can be null.
+  std::string ReportCompare(const Model& base, const MemoryView* base_memory, const Model& current,
+                            const MemoryView* current_memory, const ReportOptions& options);
+
   /// Text of one source line, or "" when the file is not readable.
   std::string SourceLine(const std::string& file, uint32_t line);
 }

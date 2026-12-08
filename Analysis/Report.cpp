@@ -601,6 +601,8 @@ namespace CacheSimAnalysis
       j.KeyUInt("reads", r.m_Reads);
       j.KeyUInt("writes", r.m_Writes);
       j.KeyUInt("memory_fills", r.m_MemoryFills);
+      if (r.m_Kind == RegionKind::kStack)
+        j.KeyInt("core", r.m_Core);
       j.EndObject();
     }
 
@@ -1577,5 +1579,556 @@ namespace CacheSimAnalysis
       WriteMemory(j, *memory, for_html, for_html ? 5000 : 1000);
     }
     j.EndObject();
+  }
+
+  // ---- Compare view ------------------------------------------------------------------------------
+
+  namespace
+  {
+    /// A function of the compare view. A null side means that the capture does not have it.
+    struct FunctionPair
+    {
+      const Function* m_Base = nullptr;
+      const Function* m_Current = nullptr;
+      double          m_Change = 0.0;   ///< Current minus base value of the sort key.
+    };
+
+    struct RegionPair
+    {
+      const MemoryRegion* m_Base = nullptr;
+      const MemoryRegion* m_Current = nullptr;
+    };
+
+    const char* PairStatus(const void* base, const void* current)
+    {
+      return !base ? "new" : !current ? "gone" : "both";
+    }
+
+    int64_t Difference(uint64_t base, uint64_t current)
+    {
+      return int64_t(current) - int64_t(base);
+    }
+
+    uint64_t Magnitude(int64_t v)
+    {
+      return v < 0 ? uint64_t(-v) : uint64_t(v);
+    }
+
+    std::string SignedCount(int64_t v)
+    {
+      return v ? std::string(v < 0 ? "-" : "+") + FormatCount(Magnitude(v)) : std::string("0");
+    }
+
+    std::string SignedBytes(int64_t v)
+    {
+      return v ? std::string(v < 0 ? "-" : "+") + FormatBytes(Magnitude(v)) : std::string("0 B");
+    }
+
+    /// A change of a fraction, in percentage points.
+    std::string SignedPoints(double v)
+    {
+      char text[32];
+      snprintf(text, sizeof text, "%+.1f pts", v * 100.0);
+      return text;
+    }
+
+    std::string RelativeChange(uint64_t base, uint64_t current)
+    {
+      if (!base)
+        return current ? " (new)" : "";
+      char text[32];
+      snprintf(text, sizeof text, " (%+.1f %%)", (double(current) - double(base)) * 100.0 / double(base));
+      return text;
+    }
+
+    std::string CountChange(uint64_t base, uint64_t current)
+    {
+      return SignedCount(Difference(base, current)) + (base == current ? "" : RelativeChange(base, current));
+    }
+
+    std::string BytesChange(uint64_t base, uint64_t current)
+    {
+      return SignedBytes(Difference(base, current)) + (base == current ? "" : RelativeChange(base, current));
+    }
+
+    /// Value of the sort key for one side. Utilization has no value below options.m_MinFills fills.
+    bool CompareValue(const Function* f, const ReportOptions& o, double* value)
+    {
+      *value = 0.0;
+      if (!f)
+        return o.m_Sort != SortKey::kUtilization;
+      if (o.m_Sort == SortKey::kUtilization)
+      {
+        const FillCounters& fill = f->m_Self.m_Fill[o.m_Level];
+        *value = fill.Utilization();
+        return fill.m_Fills >= o.m_MinFills;
+      }
+      *value = SortValue(*f, o);
+      return true;
+    }
+
+    bool HasActivity(const Function& f)
+    {
+      return f.m_Self.m_Instructions || f.m_Self.m_Fill[kLevelMemory].m_Fills || f.m_Self.m_Fill[kLevelL1].m_Fills;
+    }
+
+    /// Functions of both captures, matched by name, with the largest changes first.
+    std::vector<FunctionPair> PairFunctions(const Model& base, const Model& current, const ReportOptions& o)
+    {
+      std::vector<FunctionPair> pairs;
+      std::unordered_map<std::string, size_t> by_name;
+      for (const Function& f : base.Functions())
+      {
+        if (!HasActivity(f))
+          continue;
+        by_name.emplace(f.m_Name, pairs.size());
+        pairs.push_back({ &f, nullptr, 0.0 });
+      }
+      for (const Function& f : current.Functions())
+      {
+        if (!HasActivity(f))
+          continue;
+        auto it = by_name.find(f.m_Name);
+        if (it != by_name.end())
+          pairs[it->second].m_Current = &f;
+        else
+          pairs.push_back({ nullptr, &f, 0.0 });
+      }
+      for (FunctionPair& p : pairs)
+      {
+        double b = 0.0, c = 0.0;
+        const bool has_base = CompareValue(p.m_Base, o, &b);
+        const bool has_current = CompareValue(p.m_Current, o, &c);
+        p.m_Change = has_base && has_current ? c - b : 0.0;
+      }
+      std::stable_sort(pairs.begin(), pairs.end(), [](const FunctionPair& a, const FunctionPair& b)
+      {
+        return fabs(a.m_Change) > fabs(b.m_Change);
+      });
+      return pairs;
+    }
+
+    /// Thread IDs change from run to run, so stacks match by the simulated core.
+    std::string RegionKey(const MemoryRegion& r)
+    {
+      if (r.m_Kind == RegionKind::kStack)
+        return "stack:" + std::to_string(r.m_Core);
+      return std::string(RegionKindName(r.m_Kind)) + ":" + r.m_Name;
+    }
+
+    int64_t TouchedChange(const RegionPair& p)
+    {
+      return Difference(p.m_Base ? p.m_Base->m_TouchedBytes : 0, p.m_Current ? p.m_Current->m_TouchedBytes : 0);
+    }
+
+    std::vector<RegionPair> PairRegions(const MemoryView& base, const MemoryView& current)
+    {
+      std::vector<RegionPair> pairs;
+      std::unordered_map<std::string, size_t> by_key;
+      for (const MemoryRegion& r : base.Regions())
+      {
+        by_key.emplace(RegionKey(r), pairs.size());
+        pairs.push_back({ &r, nullptr });
+      }
+      for (const MemoryRegion& r : current.Regions())
+      {
+        auto it = by_key.find(RegionKey(r));
+        if (it != by_key.end() && !pairs[it->second].m_Current)
+          pairs[it->second].m_Current = &r;
+        else
+          pairs.push_back({ nullptr, &r });
+      }
+      std::stable_sort(pairs.begin(), pairs.end(), [](const RegionPair& a, const RegionPair& b)
+      {
+        return Magnitude(TouchedChange(a)) > Magnitude(TouchedChange(b));
+      });
+      return pairs;
+    }
+
+    /// Conditions that make the numbers of the two captures less comparable.
+    std::vector<std::string> CompareWarnings(const Model& base, const Model& current)
+    {
+      std::vector<std::string> warnings;
+      const CaptureSummary& b = base.Summary();
+      const CaptureSummary& c = current.Summary();
+      if (!b.m_HasFillData || !c.m_HasFillData)
+        warnings.push_back("A capture has no fill data (format version 2). Only the instruction counts are comparable.");
+      if (b.m_Model != c.m_Model)
+        warnings.push_back("The captures use different CPU models (" + b.m_Model + ", " + c.m_Model + "). The fill numbers are not comparable.");
+      const double bi = double(base.Totals().m_Instructions);
+      const double ci = double(current.Totals().m_Instructions);
+      if (bi > 0.0 && fabs(ci - bi) / bi > 0.1)
+      {
+        warnings.push_back("The instruction counts differ by " + FormatPercent((ci - bi) / bi) + ", so the captures did different work. "
+                           "Compare utilization, density and per-call numbers. Counts change with the work.");
+      }
+      if ((b.m_HasFillData && DecoderCoverage(b.m_Info) < 0.999) || (c.m_HasFillData && DecoderCoverage(c.m_Info) < 0.999))
+        warnings.push_back("The decoder coverage of a capture is below 99.9 %. The memory accesses of the unknown instructions are missing.");
+      if (b.m_Threads.size() != c.m_Threads.size())
+        warnings.push_back("The captures traced different numbers of threads (" + std::to_string(b.m_Threads.size()) + ", " + std::to_string(c.m_Threads.size()) + ").");
+      if (b.m_HasCallData != c.m_HasCallData)
+        warnings.push_back("Only one capture has per-call data.");
+      return warnings;
+    }
+
+    void WriteFillChange(JsonWriter& j, const FillCounters& b, const FillCounters& c)
+    {
+      j.BeginObject();
+      j.KeyInt("fills", Difference(b.m_Fills, c.m_Fills));
+      j.KeyInt("fetched_bytes", Difference(b.FetchedBytes(), c.FetchedBytes()));
+      j.KeyInt("used_bytes", Difference(b.m_UsedBytes, c.m_UsedBytes));
+      j.KeyInt("wasted_bytes", Difference(b.WastedBytes(), c.WastedBytes()));
+      j.Key("utilization");
+      if (b.m_Fills && c.m_Fills)
+        j.Number(c.Utilization() - b.Utilization());
+      else
+        j.Null();
+      j.KeyInt("invalidated_fills", Difference(b.m_Invalidated, c.m_Invalidated));
+      j.KeyInt("unused_prefetches", Difference(b.m_UnusedPrefetches, c.m_UnusedPrefetches));
+      j.EndObject();
+    }
+
+    void WriteFunctionSide(JsonWriter& j, const Function* f)
+    {
+      if (!f)
+      {
+        j.Null();
+        return;
+      }
+      j.BeginObject();
+      j.KeyUInt("instructions", f->m_Self.m_Instructions);
+      j.Key("memory");
+      WriteFill(j, f->m_Self.m_Fill[kLevelMemory], &f->m_UsedBytes[kLevelMemory], false);
+      j.Key("l1");
+      WriteFill(j, f->m_Self.m_Fill[kLevelL1], &f->m_UsedBytes[kLevelL1], false);
+      if (f->m_CallData.m_Calls || f->m_CallData.m_PartialCalls)
+      {
+        j.Key("calls");
+        WriteCallData(j, f->m_CallData, false);
+      }
+      j.EndObject();
+    }
+
+    void WriteFunctionChange(JsonWriter& j, const Function* base, const Function* current)
+    {
+      static const Function kNone;
+      const Function& b = base ? *base : kNone;
+      const Function& c = current ? *current : kNone;
+      j.BeginObject();
+      j.KeyInt("instructions", Difference(b.m_Self.m_Instructions, c.m_Self.m_Instructions));
+      j.Key("memory");
+      WriteFillChange(j, b.m_Self.m_Fill[kLevelMemory], c.m_Self.m_Fill[kLevelMemory]);
+      j.Key("l1");
+      WriteFillChange(j, b.m_Self.m_Fill[kLevelL1], c.m_Self.m_Fill[kLevelL1]);
+      j.KeyInt("calls", Difference(b.m_CallData.m_Calls, c.m_CallData.m_Calls));
+      j.Key("call_density");
+      if (b.m_CallData.m_InclLines && c.m_CallData.m_InclLines)
+        j.Number(c.m_CallData.InclDensity() - b.m_CallData.InclDensity());
+      else
+        j.Null();
+      j.Key("lines_per_call");
+      if (b.m_CallData.m_Calls && c.m_CallData.m_Calls)
+        j.Number(c.m_CallData.MeanInclLines() - b.m_CallData.MeanInclLines(), 1);
+      else
+        j.Null();
+      j.EndObject();
+    }
+
+    void WriteTotalsSide(JsonWriter& j, const Model& m)
+    {
+      j.BeginObject();
+      j.KeyUInt("instructions", m.Totals().m_Instructions);
+      j.Key("memory");
+      WriteFill(j, m.Totals().m_Fill[kLevelMemory], &m.TotalUsedBytes(kLevelMemory), false);
+      j.Key("l1");
+      WriteFill(j, m.Totals().m_Fill[kLevelL1], &m.TotalUsedBytes(kLevelL1), false);
+      WriteCallTotals(j, m);
+      j.EndObject();
+    }
+
+    void WriteTotalsChange(JsonWriter& j, const Model& base, const Model& current)
+    {
+      j.BeginObject();
+      j.KeyInt("instructions", Difference(base.Totals().m_Instructions, current.Totals().m_Instructions));
+      j.Key("memory");
+      WriteFillChange(j, base.Totals().m_Fill[kLevelMemory], current.Totals().m_Fill[kLevelMemory]);
+      j.Key("l1");
+      WriteFillChange(j, base.Totals().m_Fill[kLevelL1], current.Totals().m_Fill[kLevelL1]);
+      j.Key("call_density");
+      if (base.CallTotals().m_InclLines && current.CallTotals().m_InclLines)
+        j.Number(current.CallTotals().InclDensity() - base.CallTotals().InclDensity());
+      else
+        j.Null();
+      j.EndObject();
+    }
+
+    void WriteRegionChange(JsonWriter& j, const RegionPair& p)
+    {
+      static const MemoryRegion kNone;
+      const MemoryRegion& b = p.m_Base ? *p.m_Base : kNone;
+      const MemoryRegion& c = p.m_Current ? *p.m_Current : kNone;
+      j.BeginObject();
+      j.KeyInt("touched_bytes", Difference(b.m_TouchedBytes, c.m_TouchedBytes));
+      j.KeyInt("lines", Difference(b.m_Lines, c.m_Lines));
+      j.KeyInt("reads", Difference(b.m_Reads, c.m_Reads));
+      j.KeyInt("writes", Difference(b.m_Writes, c.m_Writes));
+      j.KeyInt("memory_fills", Difference(b.m_MemoryFills, c.m_MemoryFills));
+      j.Key("density");
+      if (b.m_Lines && c.m_Lines)
+        j.Number(c.Density() - b.Density());
+      else
+        j.Null();
+      j.EndObject();
+    }
+
+    /// The sort key change of a pair, with the unit of the key.
+    std::string SortChangeText(const FunctionPair& p, const ReportOptions& o)
+    {
+      switch (o.m_Sort)
+      {
+      case SortKey::kWasted:
+      case SortKey::kFetched:
+        return SignedBytes(int64_t(p.m_Change));
+      case SortKey::kUtilization:
+        return SignedPoints(p.m_Change);
+      default:
+        return SignedCount(int64_t(p.m_Change));
+      }
+    }
+
+    std::string CaptureLabel(const Model& m)
+    {
+      return BaseName(m.Summary().m_Path);
+    }
+  }
+
+  std::string ReportCompare(const Model& base, const MemoryView* base_memory, const Model& current,
+                            const MemoryView* current_memory, const ReportOptions& o)
+  {
+    const std::vector<std::string> warnings = CompareWarnings(base, current);
+    const std::vector<FunctionPair> pairs = PairFunctions(base, current, o);
+    size_t in_both = 0, added = 0, removed = 0;
+    for (const FunctionPair& p : pairs)
+    {
+      if (p.m_Base && p.m_Current)
+        ++in_both;
+      else if (p.m_Current)
+        ++added;
+      else
+        ++removed;
+    }
+    const bool with_memory = base_memory && current_memory && base_memory->HasData() && current_memory->HasData();
+    std::vector<RegionPair> regions;
+    if (with_memory)
+      regions = PairRegions(*base_memory, *current_memory);
+
+    if (o.m_Format == OutputFormat::kJson)
+    {
+      JsonWriter j;
+      j.BeginObject();
+      j.KeyString("schema", "cachesim-report/1");
+      j.KeyString("view", "compare");
+      j.KeyString("level", LevelName(o.m_Level));
+      j.KeyString("sort", SortKeyName(o.m_Sort));
+      j.Key("base");
+      WriteCapture(j, base);
+      j.Key("current");
+      WriteCapture(j, current);
+      j.Key("warnings");
+      j.BeginArray();
+      for (const std::string& w : warnings)
+        j.String(w);
+      j.EndArray();
+      j.Key("totals");
+      j.BeginObject();
+      j.Key("base");
+      WriteTotalsSide(j, base);
+      j.Key("current");
+      WriteTotalsSide(j, current);
+      j.Key("change");
+      WriteTotalsChange(j, base, current);
+      j.EndObject();
+      j.Key("function_counts");
+      j.BeginObject();
+      j.KeyUInt("both", in_both);
+      j.KeyUInt("new", added);
+      j.KeyUInt("gone", removed);
+      j.EndObject();
+      j.KeyUInt("total_functions", pairs.size());
+      j.Key("functions");
+      j.BeginArray();
+      for (size_t i = 0; i < pairs.size() && i < o.m_Limit; ++i)
+      {
+        const FunctionPair& p = pairs[i];
+        const Function& f = p.m_Current ? *p.m_Current : *p.m_Base;
+        j.BeginObject();
+        j.KeyUInt("rank", i + 1);
+        j.KeyString("name", f.m_Name);
+        j.KeyString("module", f.m_Module);
+        j.KeyString("file", f.m_File);
+        j.KeyUInt("line", f.m_FirstLine);
+        j.KeyString("status", PairStatus(p.m_Base, p.m_Current));
+        j.Key("base");
+        WriteFunctionSide(j, p.m_Base);
+        j.Key("current");
+        WriteFunctionSide(j, p.m_Current);
+        j.Key("change");
+        WriteFunctionChange(j, p.m_Base, p.m_Current);
+        j.EndObject();
+      }
+      j.EndArray();
+      j.KeyBool("has_memory_data", with_memory);
+      if (with_memory)
+      {
+        j.Key("memory");
+        j.BeginObject();
+        j.KeyUInt("base_touched_bytes", base_memory->TouchedBytes());
+        j.KeyUInt("current_touched_bytes", current_memory->TouchedBytes());
+        j.KeyInt("touched_bytes_change", Difference(base_memory->TouchedBytes(), current_memory->TouchedBytes()));
+        j.Key("regions");
+        j.BeginArray();
+        for (size_t i = 0; i < regions.size() && i < o.m_Limit; ++i)
+        {
+          const RegionPair& p = regions[i];
+          const MemoryRegion& r = p.m_Current ? *p.m_Current : *p.m_Base;
+          j.BeginObject();
+          j.KeyString("name", r.m_Name);
+          j.KeyString("kind", RegionKindName(r.m_Kind));
+          j.KeyString("status", PairStatus(p.m_Base, p.m_Current));
+          j.Key("base");
+          if (p.m_Base)
+            WriteRegion(j, *p.m_Base);
+          else
+            j.Null();
+          j.Key("current");
+          if (p.m_Current)
+            WriteRegion(j, *p.m_Current);
+          else
+            j.Null();
+          j.Key("change");
+          WriteRegionChange(j, p);
+          j.EndObject();
+        }
+        j.EndArray();
+        j.EndObject();
+      }
+      j.EndObject();
+      return j.Text() + "\n";
+    }
+
+    Out out{ o, std::string() };
+    out.Heading("CacheSim compare: " + CaptureLabel(base) + " (base) and " + CaptureLabel(current) + " (current)", 1);
+    Table captures;
+    captures.AddColumn("", Table::kLeft);
+    captures.AddColumn("Capture", Table::kLeft, 56);
+    captures.AddColumn("Model", Table::kLeft);
+    captures.AddColumn("Instructions", Table::kRight);
+    captures.AddColumn("Threads", Table::kRight);
+    captures.AddColumn("Decoder", Table::kRight);
+    for (const Model* m : { &base, &current })
+    {
+      const CaptureSummary& s = m->Summary();
+      captures.AddRow({ m == &base ? "Base" : "Current", CaptureLabel(*m), s.m_Model, FormatCount(m->Totals().m_Instructions),
+                        std::to_string(s.m_Threads.size()), s.m_HasFillData ? FormatPercent(DecoderCoverage(s.m_Info), 3) : std::string("-") });
+    }
+    out.TableOut(captures);
+    for (const std::string& w : warnings)
+      out.Line("Warning: " + w);
+    out.Blank();
+
+    out.Heading("Totals");
+    Table totals;
+    totals.AddColumn("Number", Table::kLeft);
+    totals.AddColumn("Base", Table::kRight);
+    totals.AddColumn("Current", Table::kRight);
+    totals.AddColumn("Change", Table::kRight);
+    for (Level level : { kLevelMemory, kLevelL1 })
+    {
+      const FillCounters& b = base.Totals().m_Fill[level];
+      const FillCounters& c = current.Totals().m_Fill[level];
+      const std::string prefix = level == kLevelMemory ? "Memory" : "L1";
+      totals.AddRow({ prefix + " fills", FormatCount(b.m_Fills), FormatCount(c.m_Fills), CountChange(b.m_Fills, c.m_Fills) });
+      totals.AddRow({ prefix + " utilization", FormatPercent(b.Utilization()), FormatPercent(c.Utilization()), SignedPoints(c.Utilization() - b.Utilization()) });
+      totals.AddRow({ prefix + " wasted", FormatBytes(b.WastedBytes()), FormatBytes(c.WastedBytes()), BytesChange(b.WastedBytes(), c.WastedBytes()) });
+    }
+    {
+      const FillCounters& b = base.Totals().m_Fill[kLevelL1];
+      const FillCounters& c = current.Totals().m_Fill[kLevelL1];
+      totals.AddRow({ "L1 fills ended by another core", FormatCount(b.m_Invalidated), FormatCount(c.m_Invalidated), CountChange(b.m_Invalidated, c.m_Invalidated) });
+    }
+    totals.AddRow({ "Instructions", FormatCount(base.Totals().m_Instructions), FormatCount(current.Totals().m_Instructions),
+                    CountChange(base.Totals().m_Instructions, current.Totals().m_Instructions) });
+    if (base.CallTotals().m_InclLines && current.CallTotals().m_InclLines)
+    {
+      const double b = base.CallTotals().InclDensity();
+      const double c = current.CallTotals().InclDensity();
+      totals.AddRow({ "Per-call density", FormatPercent(b), FormatPercent(c), SignedPoints(c - b) });
+    }
+    out.TableOut(totals);
+    out.Blank();
+
+    out.Heading("Functions by change of " + std::string(SortKeyName(o.m_Sort)) + " (" + LevelTitle(o.m_Level) + "), " +
+                std::to_string(std::min<size_t>(o.m_Limit, pairs.size())) + " of " + std::to_string(pairs.size()) + ": " +
+                std::to_string(in_both) + " in both, " + std::to_string(added) + " new, " + std::to_string(removed) + " gone");
+    Table functions;
+    functions.AddColumn("#", Table::kRight);
+    functions.AddColumn("Function", Table::kLeft, 48);
+    functions.AddColumn("Status", Table::kLeft);
+    functions.AddColumn("Change", Table::kRight);
+    functions.AddColumn("Wasted base", Table::kRight);
+    functions.AddColumn("Wasted now", Table::kRight);
+    functions.AddColumn("Util base", Table::kRight);
+    functions.AddColumn("Util now", Table::kRight);
+    functions.AddColumn("Fills base", Table::kRight);
+    functions.AddColumn("Fills now", Table::kRight);
+    functions.AddColumn("Density base", Table::kRight);
+    functions.AddColumn("Density now", Table::kRight);
+    auto wasted = [&](const Function* f) { return f ? FormatBytes(f->m_Self.m_Fill[o.m_Level].WastedBytes()) : std::string("-"); };
+    auto util = [&](const Function* f) { return f && f->m_Self.m_Fill[o.m_Level].m_Fills ? FormatPercent(f->m_Self.m_Fill[o.m_Level].Utilization()) : std::string("-"); };
+    auto fills = [&](const Function* f) { return f ? FormatCount(f->m_Self.m_Fill[o.m_Level].m_Fills) : std::string("-"); };
+    auto density = [](const Function* f) { return f && f->m_CallData.m_InclLines ? FormatPercent(f->m_CallData.InclDensity()) : std::string("-"); };
+    for (size_t i = 0; i < pairs.size() && i < o.m_Limit; ++i)
+    {
+      const FunctionPair& p = pairs[i];
+      const Function& f = p.m_Current ? *p.m_Current : *p.m_Base;
+      functions.AddRow({ std::to_string(i + 1), f.m_Name, PairStatus(p.m_Base, p.m_Current), SortChangeText(p, o),
+                         wasted(p.m_Base), wasted(p.m_Current), util(p.m_Base), util(p.m_Current),
+                         fills(p.m_Base), fills(p.m_Current), density(p.m_Base), density(p.m_Current) });
+    }
+    out.TableOut(functions);
+    out.Blank();
+
+    if (with_memory)
+    {
+      out.Heading("Memory owners by change of touched bytes");
+      Table owners;
+      owners.AddColumn("Owner", Table::kLeft, 48);
+      owners.AddColumn("Kind", Table::kLeft);
+      owners.AddColumn("Status", Table::kLeft);
+      owners.AddColumn("Touched base", Table::kRight);
+      owners.AddColumn("Touched now", Table::kRight);
+      owners.AddColumn("Change", Table::kRight);
+      owners.AddColumn("Density base", Table::kRight);
+      owners.AddColumn("Density now", Table::kRight);
+      owners.AddColumn("Mem fills base", Table::kRight);
+      owners.AddColumn("Mem fills now", Table::kRight);
+      auto touched = [](const MemoryRegion* r) { return r ? FormatBytes(r->m_TouchedBytes) : std::string("-"); };
+      auto region_density = [](const MemoryRegion* r) { return r && r->m_Lines ? FormatPercent(r->Density()) : std::string("-"); };
+      auto memory_fills = [](const MemoryRegion* r) { return r ? FormatCount(r->m_MemoryFills) : std::string("-"); };
+      for (size_t i = 0; i < regions.size() && i < o.m_Limit; ++i)
+      {
+        const RegionPair& p = regions[i];
+        const MemoryRegion& r = p.m_Current ? *p.m_Current : *p.m_Base;
+        owners.AddRow({ r.m_Name, RegionKindName(r.m_Kind), PairStatus(p.m_Base, p.m_Current), touched(p.m_Base), touched(p.m_Current),
+                        SignedBytes(TouchedChange(p)), region_density(p.m_Base), region_density(p.m_Current),
+                        memory_fills(p.m_Base), memory_fills(p.m_Current) });
+      }
+      out.TableOut(owners);
+      out.Blank();
+    }
+
+    out.Code("Change = current minus base. pts = percentage points. Status: both, new (only in the current capture), gone (only in the base).\n"
+             "Functions match by name. Memory owners match by kind and name, and stacks match by the simulated core.\n");
+    return out.m_Text;
   }
 }

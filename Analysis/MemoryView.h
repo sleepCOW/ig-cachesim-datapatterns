@@ -32,6 +32,7 @@ namespace CacheSimAnalysis
     uint64_t    m_Reads = 0;           ///< Counters of the lines that this region owns: the region with the most touched bytes in the line.
     uint64_t    m_Writes = 0;
     uint64_t    m_MemoryFills = 0;
+    int32_t     m_Core = -1;           ///< Simulated core of the thread (stack regions), or -1.
 
     uint64_t Accesses() const { return m_Reads + m_Writes; }
     /// Touched bytes / (touched lines * 64): how much of each touched line the capture used.

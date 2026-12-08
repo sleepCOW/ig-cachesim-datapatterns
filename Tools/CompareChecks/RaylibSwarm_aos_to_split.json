@@ -1,0 +1,13 @@
+{
+  "checks": [
+    { "path": "warnings", "count": [0, 0], "why": "Same model and about the same work: no warnings." },
+    { "path": "totals.change.memory.wasted_bytes", "range": [-1e12, -250000], "why": "The hot/cold split removes the unused bytes of the integration." },
+    { "path": "totals.change.memory.utilization", "range": [0.5, 1], "why": "Memory utilization goes from about 34 % to about 100 %." },
+    { "path": "functions[IntegrateAoS].status", "equals": "gone", "why": "Each layout has its own integration function." },
+    { "path": "functions[IntegrateSplit].status", "equals": "new", "why": "Each layout has its own integration function." },
+    { "path": "functions[ResolveCell].status", "equals": "both", "why": "Functions match by name." },
+    { "path": "functions[ResolveCell].change.call_density", "range": [-0.01, 0.01], "why": "AoS and split have the same per-call density for the cell gathers." },
+    { "path": "memory.regions[Agents (fat AoS)].change.memory_fills", "range": [-1e12, -5000], "why": "The split layout does not read the fat agent structs." },
+    { "path": "memory.regions[Agents hot (split)].change.memory_fills", "range": [1000, 2000], "why": "The hot structs of 6000 agents take 1500 lines." }
+  ]
+}

@@ -35,6 +35,9 @@ namespace
     "  tree                 Call tree with inclusive fill statistics.\n"
     "  calls                Per-call data density: lines that each call touched and the used share.\n"
     "  memory               Touched memory by owner: allocation tags, modules, stacks.\n"
+    "  compare <other.csim> Compare with another capture, for example after a data layout change:\n"
+    "                       totals, functions and memory owners with the change of each number.\n"
+    "                       This capture is the base. --sort selects the change that ranks functions.\n"
     "  export               Write full reports: --html <file>, --json <file>, --md <file>.\n"
     "  resolve              Resolve symbols and store them in the capture.\n"
     "\n"
@@ -221,6 +224,22 @@ namespace
     return true;
   }
 
+  bool LoadCapture(const std::string& path, CaptureFile* file)
+  {
+    std::string error;
+    if (file->Load(path, &error))
+      return true;
+    fprintf(stderr, "Error: %s\n", error.c_str());
+    if (error.find("does not exist") != std::string::npos)
+    {
+      fprintf(stderr,
+        "A capture comes from a program that calls CacheSimStartCapture and CacheSimEndCapture.\n"
+        "For example, run the LayoutPatterns example first:\n"
+        "  LayoutPatterns.exe --output %s\n", path.c_str());
+    }
+    return false;
+  }
+
   int FunctionArgument(const Model& model, const std::string& query, uint32_t* index)
   {
     if (query.empty())
@@ -264,18 +283,8 @@ int main(int argc, char** argv)
   }
 
   CaptureFile file;
-  if (!file.Load(a.m_Capture, &error))
-  {
-    fprintf(stderr, "Error: %s\n", error.c_str());
-    if (error.find("does not exist") != std::string::npos)
-    {
-      fprintf(stderr,
-        "A capture comes from a program that calls CacheSimStartCapture and CacheSimEndCapture.\n"
-        "For example, run the LayoutPatterns example first:\n"
-        "  LayoutPatterns.exe --output %s\n", a.m_Capture.c_str());
-    }
+  if (!LoadCapture(a.m_Capture, &file))
     return 1;
-  }
 
   const std::vector<SymbolInfo> symbols = LoadSymbols(file, a);
   if (a.m_Command == "resolve")
@@ -321,6 +330,27 @@ int main(int argc, char** argv)
   else if (a.m_Command == "memory")
   {
     output = ReportMemory(model, memory, a.m_Report);
+  }
+  else if (a.m_Command == "compare")
+  {
+    if (a.m_Argument.empty())
+    {
+      fprintf(stderr, "compare needs a second capture: CacheSimReport <base.csim> compare <current.csim>\n");
+      return 2;
+    }
+    CaptureFile other_file;
+    if (!LoadCapture(a.m_Argument, &other_file))
+      return 1;
+    const std::vector<SymbolInfo> other_symbols = LoadSymbols(other_file, a);
+    Model other;
+    if (!other.Build(other_file, other_symbols, &error))
+    {
+      fprintf(stderr, "Error: %s\n", error.c_str());
+      return 1;
+    }
+    MemoryView other_memory;
+    other_memory.Build(other_file);
+    output = ReportCompare(model, &memory, other, &other_memory, a.m_Report);
   }
   else if (a.m_Command == "export")
   {

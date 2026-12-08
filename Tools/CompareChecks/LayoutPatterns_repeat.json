@@ -1,0 +1,14 @@
+{
+  "checks": [
+    { "path": "warnings", "count": [0, 0], "why": "Same model and same work: no warnings." },
+    { "path": "function_counts.new", "range": [0, 0], "why": "Two runs of one program run the same functions." },
+    { "path": "function_counts.gone", "range": [0, 0], "why": "Two runs of one program run the same functions." },
+    { "path": "totals.change.instructions", "range": [-50000, 50000], "why": "Two runs execute the same instructions." },
+    { "path": "totals.change.memory.utilization", "range": [-0.005, 0.005], "why": "Two runs give the same memory utilization." },
+    { "path": "totals.change.l1.utilization", "range": [-0.005, 0.005], "why": "Two runs give the same L1 utilization." },
+    { "path": "functions[AosReadOneField].status", "equals": "both", "why": "Functions match by name." },
+    { "path": "functions[AosReadOneField].change.memory.wasted_bytes", "range": [-4096, 4096], "why": "The same layout wastes the same bytes." },
+    { "path": "functions[RandomGather].change.memory.utilization", "range": [-0.01, 0.01], "why": "The random gather uses a fixed seed." },
+    { "path": "functions[SoaReadOneField].change.call_density", "range": [-0.001, 0.001], "why": "The per-call density does not depend on the run." }
+  ]
+}

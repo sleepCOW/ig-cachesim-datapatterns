@@ -20,6 +20,7 @@ CacheSimReport <capture.csim> [command] [argument] [options]
 | `tree`            | Call tree with the fill numbers of each node and its callees. |
 | `calls`           | Per-call data density of all functions. |
 | `memory`          | Touched memory by owner, and the tracked allocations with the most accesses. |
+| `compare <other>` | Changes from this capture (the base) to another capture: totals, functions and memory owners. See "Compare two captures". |
 | `export`          | Full reports in files: `--html <file>`, `--json <file>`, `--md <file>`. |
 | `resolve`         | Resolves the symbols and stores them in the capture. |
 
@@ -27,7 +28,7 @@ CacheSimReport <capture.csim> [command] [argument] [options]
 |--------------------------|--------|
 | `--format text\|md\|json` | Output format. The default is text. |
 | `--level memory\|l1`      | Fill level of the utilization numbers. The default is memory. |
-| `--sort <key>`           | Order of the function lists: `wasted` (default), `fills`, `util`, `fetched`, `instructions`, `misses`, `prefetch`, `invalidated`. |
+| `--sort <key>`           | Order of the function lists: `wasted` (default), `fills`, `util`, `fetched`, `instructions`, `misses`, `prefetch`, `invalidated`. In `compare`, the change of this number gives the order. |
 | `--limit <n>`            | Rows in rankings. The default is 25. |
 | `--depth <n>`            | Depth of the call tree. The default is 14. |
 | `--min-share <percent>`  | Call tree: hides the nodes below this share of the fetched bytes. The default is 0.5. |
@@ -51,7 +52,41 @@ CacheSimReport game.csim calls --call-sort density
 CacheSimReport game.csim summary --sort invalidated
 CacheSimReport game.csim memory --format md --out memory.md
 CacheSimReport game.csim export --html game.html --json game.json --md game.md
+CacheSimReport before.csim compare after.csim
+CacheSimReport before.csim compare after.csim --level l1 --sort invalidated --format json
 ```
+
+Compare two captures
+--------------------
+
+`CacheSimReport <base> compare <current>` shows how the numbers changed from the base capture to
+the current capture, for example after a data layout change. It has three parts:
+
+* **Totals**: memory and L1 fills, utilization and wasted bytes, fills that another core ended,
+  instructions, and the per-call density.
+* **Functions**: the functions of both captures, with the largest change first. `--sort` selects
+  the number whose change gives the order, and `--level` selects the fill level.
+* **Memory owners**: the owners of the memory view, with the largest change of the touched bytes
+  first.
+
+Functions match by name. Memory owners match by kind and name. Thread stacks match by their
+simulated core, because thread IDs change from run to run. The status of a row is `both`, `new`
+(only in the current capture) or `gone` (only in the base capture). A renamed function is `gone`
+and `new`.
+
+A change is the current value minus the base value. A change of a utilization or a density is in
+percentage points (`pts`).
+
+The report starts with warnings when the captures are less comparable:
+
+* The captures use different CPU models.
+* The instruction counts differ by more than 10 %: the captures did different work. Then compare
+  ratios, such as the utilization, and the per-call numbers.
+* The decoder coverage of a capture is below 99.9 %.
+* The captures traced different numbers of threads, or only one has per-call data.
+
+Two captures of the same deterministic program give the same numbers. For a good compare, keep
+the model, the input, the captured frame and the thread cores the same.
 
 Symbols
 -------
@@ -90,9 +125,10 @@ JSON for scripts and AI agents
 have these keys:
 
 * `schema`: always `"cachesim-report/1"`.
-* `view`: `summary`, `top`, `function`, `lines`, `tree`, `calls`, `memory` or `full`.
+* `view`: `summary`, `top`, `function`, `lines`, `tree`, `calls`, `memory`, `compare` or `full`.
 * `capture`: an object with the capture information in the `summary` and `full` views. In the
-  other views, the path of the capture file.
+  other views, the path of the capture file. The `compare` view has `base` and `current`
+  objects in its place.
 
 The `summary` and `full` views also have `definitions`: a short text for each number.
 An AI agent can read the definitions and the data from the same file.
@@ -116,6 +152,22 @@ bytes.
 A `calls` object of a function has `calls`, `partial_calls`, `instructions_per_call`,
 `lines_per_call`, `max_lines_per_call`, `density`, `self_density`, `unused_bytes`,
 `unused_bytes_per_call` and `density_per_call`.
+
+The `compare` view has these keys:
+
+| Key               | Content |
+|-------------------|---------|
+| `base`, `current` | The capture objects of the two captures. |
+| `level`, `sort`   | The options that ranked the functions. |
+| `warnings`        | Texts about conditions that make the captures less comparable. Empty when there are none. |
+| `totals`          | `base`, `current` and `change`. Each side has `instructions`, the `memory` and `l1` fill objects and `calls`. `change` has `instructions`, `memory`, `l1` and `call_density`. |
+| `function_counts` | `both`, `new` and `gone`. |
+| `functions`       | `rank`, `name`, `module`, `file`, `line`, `status`, `base`, `current` and `change` of each function. A side is `null` when the capture does not have the function. `change` has `instructions`, `memory`, `l1`, `calls`, `call_density` and `lines_per_call`. |
+| `memory`          | When both captures have a memory view: `base_touched_bytes`, `current_touched_bytes`, `touched_bytes_change`, and `regions` with `name`, `kind`, `status`, `base`, `current` and `change`. |
+
+A change of a fill object has `fills`, `fetched_bytes`, `used_bytes`, `wasted_bytes`,
+`utilization`, `invalidated_fills` and `unused_prefetches`. A change of a ratio is `null` when a
+side has no data.
 
 Changes to `cachesim-report/1` only add keys. A change that removes or renames a key needs a new
 schema name.

@@ -23,6 +23,14 @@ Run the golden tests:
 ctest --test-dir build -C Release
 ```
 
+The compare tests capture a program two times and check the report of `CacheSimReport compare`.
+Their expected values are in `Tools/CompareChecks`:
+
+| Test | Captures | Checks |
+|------|----------|--------|
+| `Compare_LayoutPatterns_repeat` | Two runs of LayoutPatterns | The two runs give the same numbers. |
+| `Compare_RaylibSwarm_aos_to_split` | RaylibSwarm with the `aos` and the `split` layout | The split layout removes more than 250 KB of wasted bytes, and the memory utilization goes up by more than 50 percentage points. |
+
 Benchmark
 ---------
 
