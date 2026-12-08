@@ -75,6 +75,13 @@ MyGame.exe -CacheSim -CacheSimFrame=600 -CacheSimFrames=1
 The log line `LogCacheSim: Wrote the capture <path>` gives the capture file. In C++ code,
 `UE::CacheSim::BeginCapture(TEXT("Name"))` and `UE::CacheSim::EndCapture()` capture a part of the code.
 
+To capture one execution of a function in gameplay with no console: put
+`CACHESIM_CAPTURE_SCOPE(Name)` at the start of the function, and start the game with
+`-CacheSim -CacheSimArm=Name -CacheSimArmFrame=<N>`, with N a frame in gameplay. Without
+`-CacheSimArmFrame`, the scope captures its first execution, often during the engine start.
+The editor can run the game with `UnrealEditor.exe <project>.uproject -game`. Then give the path of
+the DLL with `-CacheSimDll=<path>`. Do not start the game under a debugger (F5 in Visual Studio).
+
 ## Check the capture
 
 Read `capture` and `totals` of the summary JSON. Check these values first:

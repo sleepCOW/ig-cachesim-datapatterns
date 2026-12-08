@@ -9,7 +9,8 @@ The hooks need no plugin and no change to `.uproject`, `.Build.cs` or `.Target.c
 can build an instrumented executable and put it into a packaged build, for example a build from
 the build machine or from Steam.
 
-The hooks use the Unreal Engine 5.8 API.
+The hooks use the Unreal Engine 5.8 API. They compile in the editor and Shipping configurations of
+Unreal Engine 5.8.4.
 
 Why not a plugin
 ----------------
@@ -98,6 +99,18 @@ Arm the scope with `-CacheSimArm=CrowdAgents` on the command line, or with the c
 armed again. This rule lets you keep scopes in code that runs each frame: without it, each frame
 starts a capture.
 
+`-CacheSimArm` arms the scope when the engine starts. Then the scope captures its first execution,
+which is often in the engine start or in a loading screen. To capture an execution in gameplay,
+add `-CacheSimArmFrame=<N>`: the scope is armed at the start of frame N. The log shows the frame
+number of each line in the second bracket, for example `[2026.12.08-21.43.42:867][600]`. A first
+run without CacheSim tells which frames are gameplay.
+
+To capture a part of one gameplay frame:
+
+1. Put `CACHESIM_CAPTURE_SCOPE(Name)` at the start of the function.
+2. Build the game.
+3. Start it with `-CacheSim -CacheSimArm=Name -CacheSimArmFrame=<N>`, with N a frame in gameplay.
+
 * Only one capture runs at a time. A `BeginCapture` during a capture returns false and does nothing.
 * `BeginCapture` blocks for about 1 second before the trace starts.
 * A capture can start after the engine reads the command line. Earlier calls return false.
@@ -114,6 +127,7 @@ MyGame.exe -CacheSim -CacheSimFrame=600 -CacheSimThreads="GameThread:0,RenderThr
 * An entry is a thread name with an optional core or core range. A `*` in the name matches any text.
 * The threads that match one entry get the cores of the range in turn.
 * An entry without a core takes the first free core.
+* `none` maps no thread. Then only the thread that starts the capture is traced. Use it for a scope that runs on a worker thread.
 * Unreal names its task workers `Foreground Worker #N` and `Background Worker #N`. The log lists the threads that get a core.
 * Cores 0 to 3 share one Zen 2 core complex (L3) or one Jaguar module (L2). Cores 4 to 7 are the second group. Put the threads in the same groups as on the console.
 
@@ -131,10 +145,11 @@ view. `UntrackAllocation(Address)` removes it. See "Tracked allocations" in [Cap
 |--------|---------|--------|
 | `-CacheSim` | off | Loads `CacheSim.dll` at the end of the engine start. Without it, the hooks do nothing. |
 | `-CacheSimModel=zen2\|jaguar` | `zen2` | CPU model. `zen2`: PS5 and Xbox Series. `jaguar`: PS4 and Xbox One. |
-| `-CacheSimThreads=<list>` | `GameThread:0` | Threads to trace and their simulated cores. |
+| `-CacheSimThreads=<list>` | `GameThread:0` | Threads to trace and their simulated cores. `none`: only the thread that starts the capture. |
 | `-CacheSimFrame=<N>` | none | Captures whole frames, from frame N. |
 | `-CacheSimFrames=<M>` | 1 | Number of frames for `-CacheSimFrame`. |
 | `-CacheSimArm=<names>` | none | Arms these capture scopes. Separate the names with commas. |
+| `-CacheSimArmFrame=<N>` | none | Arms the scopes of `-CacheSimArm` at the start of frame N, not at the engine start. |
 | `-CacheSimOut=<folder>` | `Saved/Profiling/CacheSim` | Folder of the capture files. |
 | `-CacheSimDll=<path>` | `CacheSim.dll` | Path of `CacheSim.dll`. |
 
@@ -147,6 +162,24 @@ The capture file is `<Name>_<date>_<time>.csim` in the output folder. Frame capt
 name `Frame<N>`. The log category `LogCacheSim` writes the path of each capture file. The debugger
 output (`OutputDebugString`) gets the same line, also in Shipping builds that have no log. A tool
 such as DebugView shows it.
+
+First run in the editor
+-----------------------
+
+A packaged build is not necessary for a first test. Build the editor target of the project in the
+Development configuration. Then start the game from the editor executable with a command line,
+for example:
+
+```
+UnrealEditor.exe C:\Projects\MyGame\MyGame.uproject -game -CacheSim -CacheSimDll=C:\CacheSim\build\bin\Release\CacheSim.dll -CacheSimArm=CrowdAgents -CacheSimArmFrame=600
+```
+
+* `UnrealEditor.exe` is in `Engine/Binaries/Win64` of the engine, so give the path of
+  `CacheSim.dll` with `-CacheSimDll`.
+* `-game` runs the game with the content of the editor. It needs no cook.
+* The capture files go to `Saved/Profiling/CacheSim` of the project.
+* Do not start the game with F5 in Visual Studio. F5 attaches the debugger, and CacheSim does not
+  start a capture under a debugger. Use Ctrl+F5 or a command line.
 
 Put an instrumented executable into a packaged build
 -----------------------------------------------------
@@ -192,7 +225,7 @@ Limits in Unreal
 * **One long frame.** The game sees the capture as one very long frame. Gameplay code can react
   to the large delta time after the capture.
 * **Debuggers and anti-cheat.** A debugger must not be attached: CacheSim then does not start the
-  capture. Anti-cheat software can block the trace.
+  capture. F5 in Visual Studio attaches the debugger. Anti-cheat software can block the trace.
 * **C++ exceptions.** Do not throw C++ exceptions during a capture. Unreal disables them by
   default, but some third-party libraries use them.
 * **New threads.** Threads that start during a capture are not traced.

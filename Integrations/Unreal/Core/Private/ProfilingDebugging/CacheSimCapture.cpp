@@ -78,6 +78,10 @@ namespace UE::CacheSim::Private
 		/** Frames left in the frame capture that runs. Only the game thread uses it. */
 		int32 FramesLeft = 0;
 
+		/** Scopes of -CacheSimArm that wait for the frame of -CacheSimArmFrame. */
+		TArray<FString> PendingArms;
+		uint64 ArmFrame = 0;
+
 		FCriticalSection ArmLock;
 		TSet<FString> ArmedScopes;
 		std::atomic<bool> bAnyScopeArmed{ false };
@@ -179,14 +183,24 @@ namespace UE::CacheSim::Private
 			State.RequestFrames = Frames > 0 ? Frames : 1;
 		}
 
+		// Without -CacheSimArmFrame, an armed scope captures its first execution, which is often in
+		// the engine start or in a loading screen. The frame delays the arm to the gameplay.
 		FString ArmList;
 		if (FParse::Value(CommandLine, TEXT("CacheSimArm="), ArmList, false))
 		{
 			TArray<FString> ScopeNames;
 			ArmList.ParseIntoArray(ScopeNames, TEXT(","));
+			const bool bArmLater = FParse::Value(CommandLine, TEXT("CacheSimArmFrame="), State.ArmFrame);
 			for (const FString& ScopeName : ScopeNames)
 			{
-				ArmScope(*ScopeName.TrimStartAndEnd());
+				if (bArmLater)
+				{
+					State.PendingArms.Add(ScopeName.TrimStartAndEnd());
+				}
+				else
+				{
+					ArmScope(*ScopeName.TrimStartAndEnd());
+				}
 			}
 		}
 
@@ -260,8 +274,8 @@ namespace UE::CacheSim::Private
 	/**
 	 * Maps the threads of -CacheSimThreads to simulated cores. An entry is a thread name, with * as a
 	 * wildcard, and an optional core or core range, for example "Foreground Worker*:2-7". An entry
-	 * without a core takes the first free core. The calling thread always gets a core.
-	 * Call it with State.Lock held.
+	 * without a core takes the first free core. "none" maps no thread. The calling thread always
+	 * gets a core. Call it with State.Lock held.
 	 */
 	void MapThreadsLocked(FState& State)
 	{
@@ -292,6 +306,10 @@ namespace UE::CacheSim::Private
 					continue;
 				}
 				Pattern = NamePart.TrimStartAndEnd();
+			}
+			if (Pattern.Equals(TEXT("none"), ESearchCase::IgnoreCase))
+			{
+				continue;
 			}
 
 			int32 MatchCount = 0;
@@ -448,10 +466,22 @@ namespace UE::CacheSim
 
 namespace UE::CacheSim::Private
 {
-	/** Starts and ends frame captures at frame boundaries, so that each capture has whole frames. */
+	/**
+	 * Arms the scopes that wait for -CacheSimArmFrame, and starts and ends frame captures at frame
+	 * boundaries, so that each frame capture has whole frames.
+	 */
 	void OnBeginFrame()
 	{
 		FState& State = GetState();
+		if (State.PendingArms.Num() > 0 && GFrameCounter >= State.ArmFrame)
+		{
+			for (const FString& ScopeName : State.PendingArms)
+			{
+				ArmScope(*ScopeName);
+			}
+			State.PendingArms.Reset();
+		}
+
 		if (State.FramesLeft > 0)
 		{
 			if (--State.FramesLeft == 0)
