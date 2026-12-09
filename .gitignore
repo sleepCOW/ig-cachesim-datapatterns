@@ -1,3 +1,4 @@
 build
 *.csim
 *.csim.expected.json
+__pycache__/

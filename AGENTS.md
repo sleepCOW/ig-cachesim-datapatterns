@@ -11,6 +11,11 @@ Use CacheSim
   [.claude/skills/cachesim/SKILL.md](.claude/skills/cachesim/SKILL.md). Claude Code loads it as
   the `cachesim` skill. Other agents can read it as a Markdown file.
 * To capture an Unreal Engine game, read [Docs/Unreal.md](Docs/Unreal.md).
+* CacheSim counts fills, not time. Before you propose a change for a CacheSim finding, verify on the target
+  CPU that the finding causes stalls in the pipeline. Follow [Docs/Counters.md](Docs/Counters.md). The tools
+  of each CPU vendor are in `Tools/Counters` (AMD: done, Intel: to be done). They need a profiler that is not in
+  the repository: check that it is on the machine. Do not install it without the permission of the user. If
+  you cannot verify, report the finding as "not verified".
 
 To use the skill in another project, copy the folder `.claude/skills/cachesim` into the
 `.claude/skills` folder of that project, or into `~/.claude/skills`.
@@ -24,8 +29,9 @@ Change CacheSim
 | `Analysis/` | Capture reader, model, memory view, and the reports: text, Markdown, JSON, HTML, compare. |
 | `Tools/CacheSimReport/` | The command-line tool. |
 | `Tools/*.py`, `Tools/CompareChecks/` | Golden tests and compare tests. |
+| `Tools/Counters/` | Verification on the real CPU: the AMD uProf shim and scripts (`AMD/`), and scripts for any CPU. |
 | `Examples/` | Example programs. LayoutPatterns, EdgeCases and RaylibSwarm have expected results. |
-| `Integrations/Unreal/` | Capture hooks for Unreal Engine. |
+| `Integrations/Unreal/` | Capture hooks and counter sessions for Unreal Engine. |
 | `UnitTest/` | Unit tests. They need the googletest submodule. |
 | `UI/` | The original Qt viewer. |
 | `Docs/` | Documentation. |

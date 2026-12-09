@@ -24,19 +24,21 @@ problem.
 Install
 -------
 
-The hooks are two files:
+The hooks are four files:
 
 | File | Content |
 |------|---------|
-| `Core/Public/ProfilingDebugging/CacheSimCapture.h` | The API. |
+| `Core/Public/ProfilingDebugging/CacheSimCapture.h` | The capture API. |
 | `Core/Private/ProfilingDebugging/CacheSimCapture.cpp` | Loads `CacheSim.dll` and controls the trace. On platforms other than Windows, the functions do nothing. |
+| `Core/Public/ProfilingDebugging/CacheSimCounters.h` | The counter session API: measures the same range on the real CPU (see [Counters](Counters.md)). |
+| `Core/Private/ProfilingDebugging/CacheSimCounters.cpp` | Reads the time and the core cycles of each execution, and resumes and pauses the profiler of the CPU vendor. On platforms other than Windows, the functions do nothing. |
 
 ### In the engine (recommended)
 
 All engine and game modules depend on Core, so any C++ file can start a capture. This needs a
 source build of the engine.
 
-1. Copy the folder `Integrations/Unreal/Core` into `Engine/Source/Runtime` of the engine. The two files go into the folders of Core, next to the hooks of the other profilers.
+1. Copy the folder `Integrations/Unreal/Core` into `Engine/Source/Runtime` of the engine. The files go into the folders of Core, next to the hooks of the other profilers.
 2. Build the game target. Only Core and the files that you change compile again.
 
 ### In a game module
@@ -134,6 +136,55 @@ MyGame.exe -CacheSim -CacheSimFrame=600 -CacheSimThreads="GameThread:0,RenderThr
 Each traced thread makes the capture slower. Trace the game thread first. Add more threads when
 you need them.
 
+### Counters of the real CPU
+
+Verify each CacheSim finding on the real CPU before you change the code: see
+[Verify findings on the real CPU](Counters.md). `CacheSimCounters.h` measures the range of a capture without a trace:
+the time and the core cycles of each execution and, with the profiler of the CPU vendor, the hardware counters.
+
+A run makes a capture or a counter session, never both: the trace changes all counters. Thus the same build can do
+both, with the same trigger:
+
+```cpp
+#include "ProfilingDebugging/CacheSimCounters.h"
+
+// One time, on the thread of the range, at the moment that a capture would start.
+UE::CacheSim::FCounterOptions Options;
+if (!UE::CacheSim::IsEnabled() && UE::CacheSim::ParseCounterOptions(FCommandLine::Get(), Options))
+{
+	UE::CacheSim::BeginCounterSession(TEXT("CrowdAgents"), Options);
+}
+
+// Around the range, at the places of BeginCapture and EndCapture.
+const bool bMeasure = UE::CacheSim::IsCounterSessionActive();
+if (bMeasure)
+{
+	UE::CacheSim::BeginCounterScope();
+}
+UpdateCrowd(DeltaTime);
+if (bMeasure)
+{
+	UE::CacheSim::EndCounterScope();
+	if (!UE::CacheSim::IsCounterSessionActive())
+	{
+		// All executions are measured: write CrowdAgents_<date>_<time>.counters.csv.
+		UE::CacheSim::EndCounterSession(FPaths::ProfilingDir() / TEXT("CacheSim"), {});
+	}
+}
+```
+
+Start the game with `-CacheSimCounters=<N>`, for example 3000. The session measures the next N executions of the
+range on the thread that started it.
+
+* `BeginCounterScope` reads the slow values first and the fast values last, and `EndCounterScope` does the
+  opposite. So the measured time has only the range.
+* On an AMD CPU, add `-CacheSimCountersUProf=<path of CacheSimUProf.dll>` and start the game with
+  `AMDuProfCLI collect --start-paused`. Then uProf samples only the range. See
+  [Tools/Counters/AMD](../Tools/Counters/AMD/README.md) for the tools, the build of the DLL and the scripts.
+* `-CacheSimCountersEtw` writes an ETW event at each start and end of the range, for a Windows PMC trace. This
+  backend is experimental: the trace tools are not in the repository yet.
+* Intel CPUs: to be done.
+
 ### Allocations
 
 `UE::CacheSim::TrackAllocation(Address, Size, Tag)` gives a block of memory an owner in the memory
@@ -152,6 +203,9 @@ view. `UntrackAllocation(Address)` removes it. See "Tracked allocations" in [Cap
 | `-CacheSimArmFrame=<N>` | none | Arms the scopes of `-CacheSimArm` at the start of frame N, not at the engine start. |
 | `-CacheSimOut=<folder>` | `Saved/Profiling/CacheSim` | Folder of the capture files. |
 | `-CacheSimDll=<path>` | `CacheSim.dll` | Path of `CacheSim.dll`. |
+| `-CacheSimCounters=<N>` | none | `ParseCounterOptions` returns true: the game code can start a counter session of N executions in place of a capture. |
+| `-CacheSimCountersUProf[=<path>]` | `CacheSimUProf.dll` | The counter session resumes and pauses AMD uProf at the ends of the range. |
+| `-CacheSimCountersEtw` | off | Experimental. The counter session writes an ETW event at the ends of the range. |
 
 | Console command | Effect |
 |-----------------|--------|

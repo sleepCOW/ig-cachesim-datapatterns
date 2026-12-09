@@ -2,7 +2,8 @@ Metrics
 =======
 
 This page defines the numbers of the reports and tells how CacheSim measures them. All numbers
-come from a simulation. CacheSim does not read hardware counters.
+come from a simulation. CacheSim does not read hardware counters. To find out if a finding costs
+time on a real CPU, see [Verify findings on the real CPU](Counters.md).
 
 Fills and residencies
 ---------------------

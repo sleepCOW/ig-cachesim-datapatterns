@@ -1,6 +1,6 @@
 ---
 name: cachesim
-description: Capture and analyze the cache use of a Windows program or an Unreal Engine game with CacheSim, and compare two captures. CacheSim reports the used bytes of each fetched cache line, per-call data density, false sharing between cores and a memory view, for console CPU models (Jaguar, Zen 2). Use this skill when the user asks about cache misses, memory bandwidth, data layout or false sharing, or gives a .csim capture.
+description: Capture and analyze the cache use of a Windows program or an Unreal Engine game with CacheSim, compare two captures, and verify the findings on the real CPU with hardware counters (AMD uProf). CacheSim reports the used bytes of each fetched cache line, per-call data density, false sharing between cores and a memory view, for console CPU models (Jaguar, Zen 2). Use this skill when the user asks about cache misses, memory bandwidth, data layout, false sharing or memory stalls, or gives a .csim capture.
 ---
 
 # CacheSim analysis
@@ -36,9 +36,10 @@ cmake --build build --config Release
 4. Rank the functions. Start with the wasted bytes at the memory level. Then look at the L1 level and at sharing between cores.
 5. Examine the top functions with `function <name>`: the bytes used in a line, the source lines and the call paths.
 6. Find the cause with the table in "Diagnose".
-7. Propose a change. Give the function, the file and line, the numbers and the expected effect.
-8. When the user makes the change, capture again under the same conditions. Then run `compare`.
-9. Report the result. See "Report to the user".
+7. Verify on the target CPU that the findings cause stalls in the pipeline. See "Verify on the real CPU".
+8. Propose a change for the confirmed findings. Give the function, the file and line, the numbers and the expected effect.
+9. When the user makes the change, capture again under the same conditions. Then run `compare`, and verify again.
+10. Report the result. See "Report to the user".
 
 ## Make a capture
 
@@ -176,6 +177,61 @@ A fill counts for the instruction that caused the fill. When another function us
 the line later, the first function also gets those bytes. So examine the callers and callees of
 a function before you blame its own layout.
 
+## Verify on the real CPU
+
+CacheSim counts fills. It does not tell if they cost time: the real CPU has prefetchers, a store buffer and
+out-of-order execution. Before you propose a change, verify on the target CPU that the findings cause stalls in
+the pipeline. `Docs/Counters.md` has the method and the rules to classify a finding.
+
+### 1. Check the tools
+
+The vendor tools are not in the repository. Find the CPU and check the tools before you start:
+
+| CPU | Tool and default path | Check | Where to get it | Guide |
+|---|---|---|---|---|
+| AMD Zen | AMD uProf, `C:\Program Files\AMD\AMDuProf\bin\AMDuProfCLI.exe` | `AMDuProfCLI info --system`: `Core PMC: Yes`, `IBS: Yes`, `Hypervisor Enabled: No` | https://www.amd.com/en/developer/uprof.html | `Tools/Counters/AMD/README.md` |
+| Intel | To be done | - | - | - |
+| Any | Python 3.8 or later | `python --version` | https://www.python.org/downloads/ | - |
+
+Find the CPU with `Get-CimInstance Win32_Processor | Select-Object Name` in PowerShell.
+
+- Do not install a profiler or a driver without the permission of the user: the installers load kernel drivers.
+- Do not change security settings (VBS, Hyper-V). Tell the user what blocks the measurement.
+- If a tool is missing, tell the user what to install and where to get it. Then report the findings as "not verified".
+
+### 2. Measure (AMD)
+
+1. The program needs a counter session around the range of the capture: the Unreal hooks have it
+   (`CacheSimCounters.h`, see `Docs/Unreal.md`). Use the same build, trigger and scene as the capture. Never
+   `-CacheSim` and `-CacheSimCounters` in one run.
+2. Build `CacheSimUProf.dll` (`Tools/Counters/AMD/CacheSimUProf`).
+3. Run `Tools/Counters/AMD/run_uprof.ps1` with the presets `core`, `memory`, `ibs`, `stall` and `front`, two runs
+   each for `core`, `memory` and `ibs`. Make two runs without uProf for the time and the overhead. Use 2000 or more
+   executions.
+4. Run `uprof_scope.py` for each run and `uprof_compare.py` for all runs, with the CacheSim function list
+   (`top --format json --limit 100000 --min-fills 0`) and, for the parts, the map of `Tools/Counters/cachesim_parts.py`.
+
+### 3. Read and classify
+
+Read `compare.json` (schema `cachesim-counter-compare/1`):
+
+- `derived.ipc` and the `*_share` values: an IPC below 1 with retire queue stalls (`stall_retire_queue_share`) of
+  20 % or more shows data stalls. A large `op_queue_empty_share` shows a front-end limit.
+- `derived.dc_demand_fills_beyond_l2`: compare with the CacheSim memory fills and stack fills.
+- `functions_by_measured_miss_latency`: are the functions of the findings near the top?
+- `rank_correlation`: the CacheSim wasted bytes usually predict the measured miss latency best.
+- The instructions must match the CacheSim instructions within a few percent. On Windows 11 build 26200, CacheSim
+  counts each instruction two times: give `--cachesim-instruction-factor 0.5`.
+
+Classify each finding: confirmed, partly confirmed, not confirmed or not verified (`Docs/Counters.md`).
+
+Rules:
+
+- Use event samples (EBP) for totals and for parts. On AMD Zen 3 a sample lands about 0.3 µs after the event,
+  often in a later function. Use IBS for single functions.
+- Do not use call stacks for the totals: on uProf they make the range much slower.
+- Compare the core cycles of each uProf run with a run without uProf. Report the overhead.
+
 ## Compare two captures
 
 1. Capture the base and the current version under the same conditions: the same model, the same input and game level, the same frame, and the same threads and cores.
@@ -197,6 +253,7 @@ Keep the report short:
 
 - The capture: model, threads, instructions, decoder coverage, and the warnings.
 - The top 3 to 5 findings. For each finding: the function, the file and line, the numbers with units (wasted bytes, utilization, fills), the cause, and the proposed change with its expected effect.
+- For each finding, the verification on the real CPU: confirmed, partly confirmed, not confirmed or not verified, with the measured numbers (IPC, stall shares, measured miss latency) and the CPU.
 - For a compare: the change of the totals and of the top functions.
 - The limits that apply: simulated caches, no hardware prefetcher, counts and not cycles.
 

@@ -75,6 +75,8 @@ Documentation
 * [Metrics](Docs/Metrics.md): what each number means and how CacheSim measures it.
 * [Reports](Docs/Reports.md): CacheSimReport commands, the HTML report, the JSON schema and the compare view.
 * [Unreal Engine](Docs/Unreal.md): capture hooks for Unreal Engine games, with no plugin.
+* [Verify findings on the real CPU](Docs/Counters.md): measure with hardware counters if the findings of a
+  capture cause stalls on the target CPU. AMD (uProf): done, in `Tools/Counters/AMD`. Intel: to be done.
 * [Examples](Docs/Examples.md): example programs with known results, and the golden tests.
 * [Agent guide](.claude/skills/cachesim/SKILL.md): the workflow for AI agents: capture, check, read,
   diagnose, compare and report. Claude Code loads it as the `cachesim` skill. See also [AGENTS.md](AGENTS.md).
@@ -113,6 +115,7 @@ need symbols and source lines.
 | `CACHESIM_BUILD_TESTS`    | ON      | Build the unit tests when the googletest submodule is present.         |
 | `CACHESIM_BUILD_EXAMPLES` | ON      | Build the examples and add the golden tests to CTest.                  |
 | `CACHESIM_RAYLIB_DIR`     | (empty) | Root of a raylib source tree. When set, the raylib examples are built. |
+| `CACHESIM_UPROF_DIR`      | `C:/Program Files/AMD/AMDuProf` | Install folder of AMD uProf. When its SDK is there, `CacheSimUProf.dll` is built (see `Tools/Counters/AMD`). |
 
 Only the 64-bit (x64) configuration is supported. `CacheSim/CacheSimLinux.cpp` has a Linux port,
 but the features in this version are not tested on Linux.
