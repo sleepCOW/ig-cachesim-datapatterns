@@ -126,10 +126,11 @@ Compare with CacheSim
 ---------------------
 
 - **Instructions.** The measured instructions of the range must agree with the CacheSim instructions within a
-  few percent. A larger difference means that the ranges are not the same. Known problem: on Windows 11 build
-  26200, CacheSim 72c0e9a counts each instruction two times (and each read and write). Fills, used bytes,
-  utilization and density are correct. Until the fix, halve the CacheSim instruction counts
-  (`uprof_compare.py --cachesim-instruction-factor 0.5`).
+  few percent. A larger difference means that the ranges are not the same. Captures of CacheSim 4423c3e and
+  earlier count each instruction two times on Windows 11 build 26200 (and each read and write). Their fills,
+  used bytes, utilization and density are correct. For these captures, halve the CacheSim instruction counts
+  (`uprof_compare.py --cachesim-instruction-factor 0.5`). The report header warns about these captures, and
+  their `capture.instructions_counted_once` is false.
 - **Lines from beyond the L2.** CacheSim starts with empty caches. On the real CPU, other work between two
   executions often removes the data of the range from the L1 and the L2. Then the real demand fills from beyond
   the L2 are close to the CacheSim memory fills and stack fills.

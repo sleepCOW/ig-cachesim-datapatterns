@@ -13,7 +13,9 @@
 //   DeepRecursion    4001 nested calls.
 //   LongJump         a longjmp out of 65 nested calls, then a normal call.
 //   AllocationChurn  tracked blocks that the program frees and allocates again in the capture.
+//   TagBuffer        tracked blocks that get their tag texts from one reused buffer.
 //   ThreadExit       a traced thread that exits before the capture ends.
+//   InstructionCount a function of exactly 1000 NOP instructions and a RET.
 
 #include "CacheSim/CacheSim.h"
 
@@ -30,12 +32,20 @@
 #include <vector>
 
 #if defined(_MSC_VER)
+#include <intrin.h>
 #define NOINLINE __declspec(noinline)
+#define ONE_NOP __nop();
 // setjmp in C++: the frames between setjmp and longjmp have no objects with destructors.
 #pragma warning(disable : 4611)
 #else
 #define NOINLINE __attribute__((noinline))
+#define ONE_NOP __asm__ volatile("nop");
 #endif
+
+#define TEN_NOPS      ONE_NOP ONE_NOP ONE_NOP ONE_NOP ONE_NOP ONE_NOP ONE_NOP ONE_NOP ONE_NOP ONE_NOP
+#define HUNDRED_NOPS  TEN_NOPS TEN_NOPS TEN_NOPS TEN_NOPS TEN_NOPS TEN_NOPS TEN_NOPS TEN_NOPS TEN_NOPS TEN_NOPS
+#define THOUSAND_NOPS HUNDRED_NOPS HUNDRED_NOPS HUNDRED_NOPS HUNDRED_NOPS HUNDRED_NOPS \
+                      HUNDRED_NOPS HUNDRED_NOPS HUNDRED_NOPS HUNDRED_NOPS HUNDRED_NOPS
 
 namespace
 {
@@ -284,6 +294,29 @@ namespace
     }
   }
 
+  // ---- TagBuffer ----------------------------------------------------------------------------------
+
+  constexpr int    kTagBlocks = 4;
+  constexpr size_t kTagBlockBytes = 256;
+
+  /// Gives each block a tag that the program formats into one reused buffer. CacheSim copies the
+  /// tag text, so each block must keep its own tag.
+  void TrackFormattedTags(uint8_t* blocks)
+  {
+    char tag[64];
+    for (int i = 0; i < kTagBlocks; ++i)
+    {
+      snprintf(tag, sizeof tag, "Formatted tag %d", i);
+      g_Cs.TrackAlloc(blocks + i * kTagBlockBytes, kTagBlockBytes, tag);
+    }
+  }
+
+  // Writes all bytes of the blocks: each tag gets the 256 bytes of its block.
+  NOINLINE void TagBuffer(uint8_t* blocks)
+  {
+    memset(blocks, 3, kTagBlocks * kTagBlockBytes);
+  }
+
   // ---- ThreadExit ---------------------------------------------------------------------------------
 
   // Work of the thread that exits. It is not the same as SumAfterJump, so that the linker does not
@@ -339,6 +372,14 @@ namespace
     thread.RunAndJoin();
   }
 
+  // ---- InstructionCount ---------------------------------------------------------------------------
+
+  // The 1000 NOPs and the RET are 1001 instructions. MSVC puts one more NOP at the function start.
+  NOINLINE void NopBlock()
+  {
+    THOUSAND_NOPS
+  }
+
   // ---- Data and checks ----------------------------------------------------------------------------
 
   /// Returns a pointer into `storage` that is aligned to `alignment` bytes.
@@ -352,13 +393,14 @@ namespace
 
   struct Data
   {
-    std::vector<uint8_t> m_RecordStorage, m_Pow2Storage, m_PaddedStorage, m_JumpStorage, m_ThreadStorage;
+    std::vector<uint8_t> m_RecordStorage, m_Pow2Storage, m_PaddedStorage, m_JumpStorage, m_ThreadStorage, m_TagStorage;
     PackedRecord*        m_Records = nullptr;
     float*               m_Pow2 = nullptr;
     float*               m_Padded = nullptr;
     std::vector<int32_t> m_RecursionValues;
     int32_t*             m_JumpValues = nullptr;
     int32_t*             m_ThreadValues = nullptr;
+    uint8_t*             m_TagBlocks = nullptr;
     void*                m_Live[kChurnBlocks] = {};
   };
 
@@ -383,6 +425,7 @@ namespace
     for (int i = 0; i <= kRecursionDepth; ++i)
       d.m_RecursionValues[i] = i & 15;
 
+    d.m_TagBlocks = Aligned<uint8_t>(d.m_TagStorage, kTagBlocks * kTagBlockBytes, 64);
     d.m_JumpValues = Aligned<int32_t>(d.m_JumpStorage, kJumpValues, 64);
     d.m_ThreadValues = Aligned<int32_t>(d.m_ThreadStorage, kJumpValues, 64);
     for (int i = 0; i < kJumpValues; ++i)
@@ -425,7 +468,10 @@ namespace
     { "AllocationChurn", "memory.regions[Sparks (new blocks at the same addresses)].touched_bytes", 1, 1e12, "new blocks get their bytes" },
     { "AllocationChurn", "memory.regions[Bullets (freed in the capture)].density",                  0, 1,    "a line counts once per tag" },
     { "AllocationChurn", "memory.regions[Sparks (new blocks at the same addresses)].density",       0, 1,    "a line counts once per tag" },
+    { "TagBuffer",       "memory.regions[Formatted tag 0].touched_bytes",   256,   256,  "each block keeps its own tag" },
+    { "TagBuffer",       "memory.regions[Formatted tag 3].touched_bytes",   256,   256,  "each block keeps its own tag" },
     { "ThreadExit",      "functions[ShortLivedWork].calls.calls",           1,     1,    "the exited thread was traced" },
+    { "InstructionCount", "functions[NopBlock].instructions",               1001,  1002, "each instruction counts one time" },
   };
 
   void WriteExpectations(const char* capture_file, const std::string& only)
@@ -492,6 +538,8 @@ int main(int argc, char* argv[])
   g_Cs.TrackAlloc(data.m_Records, uint64_t(kRecords) * sizeof(PackedRecord), "Packed records");
   g_Cs.TrackAlloc(data.m_Pow2, uint64_t(kRows) * kPow2Pitch * sizeof(float), "Matrix, 4096-byte pitch");
   g_Cs.TrackAlloc(data.m_Padded, uint64_t(kRows) * kPaddedPitch * sizeof(float), "Matrix, 4160-byte pitch");
+  if (wanted("TagBuffer"))
+    TrackFormattedTags(data.m_TagBlocks);
 
   if (!g_Cs.Start())
   {
@@ -514,8 +562,12 @@ int main(int argc, char* argv[])
     LongJump(data.m_JumpValues);
   if (wanted("AllocationChurn"))
     AllocationChurn(data.m_Live);
+  if (wanted("TagBuffer"))
+    TagBuffer(data.m_TagBlocks);
   if (wanted("ThreadExit"))
     ThreadExit(short_lived);
+  if (wanted("InstructionCount"))
+    NopBlock();
 
   g_Cs.End();
   helper.Stop();

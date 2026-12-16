@@ -62,6 +62,8 @@ namespace CacheSim
 
 #if USE_VEH_TRAMPOLINE
     static uint8_t veh_stash[12];
+    /// Return address of the call to RtlpCallVectoredHandlers that runs the exception handlers.
+    static uintptr_t g_VehCallReturnAddress;
 #else
     static PVOID g_Handler = 0;
 #endif
@@ -181,6 +183,12 @@ static LONG WINAPI StepFilter(PEXCEPTION_RECORD ExceptionRecord, PCONTEXT Contex
 #endif
 {
 #if USE_VEH_TRAMPOLINE
+  // When a handler continues an exception, ntdll calls RtlpCallVectoredHandlers again for the
+  // vectored continue handlers. The patch sends that call here too. Only the call for the exception
+  // handlers processes the instruction, else each instruction counts two times.
+  if (reinterpret_cast<uintptr_t>(_ReturnAddress()) != CacheSim::g_VehCallReturnAddress)
+    return EXCEPTION_CONTINUE_SEARCH;
+
   _EXCEPTION_POINTERS ExcInfoStorage = { ExceptionRecord, ContextRecord };
   _EXCEPTION_POINTERS* ExcInfo = &ExcInfoStorage;
 #endif
@@ -299,6 +307,7 @@ static LONG WINAPI FindCallHandlers(struct _EXCEPTION_POINTERS* ExcInfo)
     uint8_t* call_rip = (uint8_t*) callstack[3];
     int32_t ofs;
     memcpy(&ofs, call_rip - 4, 4);
+    g_VehCallReturnAddress = uintptr_t(call_rip);
 
     // Store the result to the argument we got in ExceptionInformation:
     uintptr_t* pResult = (uintptr_t*) ExcInfo->ExceptionRecord->ExceptionInformation[0];

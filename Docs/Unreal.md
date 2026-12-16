@@ -271,9 +271,9 @@ See [Reports](Reports.md) for all commands. AI agents can follow the agent guide
 Limits in Unreal
 ----------------
 
-* **Speed.** One traced thread runs about 1.25 M instructions per second. A game-thread frame of
-  10 ms has roughly 50 to 100 M instructions. So expect about 1 minute for each frame and each
-  traced thread.
+* **Speed.** One traced thread runs about 0.5 to 0.7 M instructions per second. A game-thread
+  frame of 10 ms has roughly 20 to 50 M instructions. So expect 30 to 100 seconds for each frame
+  and each traced thread.
 * **Timeouts.** The hooks suspend the hang and hitch detection during a capture. Online sessions
   and network connections can still time out. Capture in a standalone, offline session.
 * **One long frame.** The game sees the capture as one very long frame. Gameplay code can react
@@ -288,6 +288,9 @@ Limits in Unreal
   coverage in the report. On a CPU without AVX-512, ISPC uses AVX2, which CacheSim decodes.
 * **Symbols.** The PDB file of a game executable is large, so the first report on a capture is
   slow. Then CacheSimReport stores the symbols in the capture.
+* **Installed engines.** A game that an installed (launcher) engine builds gets only public
+  symbols for the engine code. The report header then warns about code without source lines, and
+  some engine function names are wrong. To study engine code, build the game with a source engine.
 
 Troubleshooting
 ---------------

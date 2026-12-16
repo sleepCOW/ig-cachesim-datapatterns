@@ -245,6 +245,11 @@ namespace CacheSimAnalysis
       m_Summary.m_Model = "jaguar";
     }
     uint64_t count = 0;
+    if (const SerializedCaptureFlags* flags = file.GetSection<SerializedCaptureFlags>(kSectionCaptureFlags, &count))
+    {
+      if (count)
+        m_Summary.m_Flags = flags->m_Flags;
+    }
     if (const SerializedThread* threads = file.GetSection<SerializedThread>(kSectionThreads, &count))
       m_Summary.m_Threads.assign(threads, threads + count);
     if (const SerializedInvalidInstruction* invalid = file.GetSection<SerializedInvalidInstruction>(kSectionInvalidInstructions, &count))

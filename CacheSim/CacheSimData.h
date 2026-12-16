@@ -98,6 +98,14 @@ namespace CacheSim
     kSectionAllocationTags      = 10,  ///< Tag names: zero-terminated UTF-8 strings in tag ID order. ID 0 is "".
     kSectionPages               = 11,  ///< SerializedPage for each touched 4 KB page.
     kSectionNodeInvalidations   = 12,  ///< SerializedNodeInvalidation for each node with data fills that another core ended.
+    kSectionCaptureFlags        = 13,  ///< One SerializedCaptureFlags.
+  };
+
+  enum CaptureFlags : uint32_t
+  {
+    /// Each traced instruction counts one time. A capture without this flag comes from CacheSim
+    /// 4423c3e or earlier: on Windows 11 build 26200 it counts each instruction, read and write two times.
+    kCaptureSingleCount = 1,
   };
 
   enum AllocationFlags : uint32_t
@@ -163,6 +171,13 @@ namespace CacheSim
     uint64_t m_L3Hits;
     SerializedFillTotals m_Levels[kFillLevels];
   };
+
+  struct SerializedCaptureFlags
+  {
+    uint32_t m_Flags;                 ///< CaptureFlags
+    uint32_t m_Reserved;
+  };
+  static_assert(sizeof(SerializedCaptureFlags) == 8, "bump version if you're changing this");
 
   /// Fill statistics of one node (one RIP on one call stack).
   struct SerializedNodeFill

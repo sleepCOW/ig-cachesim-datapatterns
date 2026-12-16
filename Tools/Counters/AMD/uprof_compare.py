@@ -10,8 +10,8 @@ Usage:
 --parts     Output of ../cachesim_parts.py. Gives the samples of each function to the parts.
 --counters  Counter session files (*.counters.csv) of timer runs and uProf runs: exact time and core cycles.
 --cachesim-instruction-factor
-            Multiplies the CacheSim instruction counts. CacheSim 72c0e9a counts each instruction two times on
-            Windows 11 build 26200: use 0.5 there (see Docs/Counters.md).
+            Multiplies the CacheSim instruction counts. Captures of CacheSim 4423c3e and earlier count each
+            instruction two times on Windows 11 build 26200: use 0.5 for them (see Docs/Counters.md).
 
 The output has: the time and core cycles of each counters file, the totals of one execution (PMC events and the
 ratios: IPC, stall shares, fills by source, events per 1000 instructions), the IBS load statistics, the parts, the

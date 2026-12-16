@@ -62,6 +62,7 @@ the file. A table of sections after the version 2 header holds the new data:
 | 9, 10 | Tracked allocations and their tags. |
 | 11 | Page counters of the memory view. |
 | 12 | Fills of each node that a write of another core ended. |
+| 13 | Capture flags. A capture without section 13 comes from CacheSim 4423c3e or earlier: on Windows 11 build 26200 it counts each instruction, read and write two times. |
 | 100, 101 | Symbols that CacheSimReport stored. |
 
 Threads
@@ -105,7 +106,8 @@ void Free(void* p)
 }
 ```
 
-CacheSim copies the tag text: at most 63 characters, and at most 4096 different tags.
+CacheSim copies the tag text: at most 63 characters, and at most 4096 different tags. The tag text
+can be in a temporary buffer, or in one buffer that the program writes again for each tag.
 Allocations that the program frees during a capture stay in the capture with a "freed" flag.
 
 The page counters have no time. If the program frees a block and allocates a block with another
@@ -120,12 +122,12 @@ with Windows 11:
 
 | Case                                   | Instructions | Time   | Rate         |
 |----------------------------------------|--------------|--------|--------------|
-| One thread, a loop over an array       | 1.40 M       | 1.12 s | 1.25 M per s |
-| One thread, one call for each element  | 2.00 M       | 1.63 s | 1.23 M per s |
-| Four threads, a loop on each thread    | 5.62 M       | 1.53 s | 3.7 M per s  |
+| One thread, a loop over an array       | 0.70 M       | 1.02 s | 0.69 M per s |
+| One thread, one call for each element  | 1.00 M       | 1.46 s | 0.69 M per s |
+| Four threads, a loop on each thread    | 2.81 M       | 1.11 s | 2.5 M per s  |
 
-The start of a capture adds 1 second. A frame of 50 M instructions on one thread takes about
-40 seconds.
+The start of a capture adds 1 second. A frame of 20 M instructions on one thread takes about
+30 seconds.
 
 Limits
 ------

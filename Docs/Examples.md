@@ -84,7 +84,9 @@ Without `--case`, all cases run in one capture.
 | `DeepRecursion`   | 4001 nested calls. | 4001 complete calls, maximum depth 4006. |
 | `LongJump`        | A `longjmp` out of 65 nested calls, then a normal call. | 65 calls of `JumpDeep`, 1 return mismatch, and 1 complete call after the jump. |
 | `AllocationChurn` | 256 tracked blocks freed and 256 new blocks with another tag at the same addresses. | Each tag gets its touched bytes. The memory view reports 12 KB of shared bytes. |
+| `TagBuffer`       | 4 tracked blocks that get their tag texts from one reused buffer. | Each tag gets the 256 bytes of its block. |
 | `ThreadExit`      | A traced thread that exits before the capture ends. | The capture completes, with the data of the thread. |
+| `InstructionCount` | A function of 1000 NOP instructions and a RET. | 1002 instructions: MSVC puts one more NOP at the function start. Each instruction counts one time. |
 
 RaylibSwarm
 -----------

@@ -137,6 +137,7 @@ namespace CacheSimAnalysis
     std::string m_Path;
     uint32_t    m_Version = 0;
     bool        m_HasFillData = false;
+    uint32_t    m_Flags = 0;            ///< CacheSim::CaptureFlags. 0 for captures of CacheSim 4423c3e and earlier.
     std::string m_Model;
     CacheSim::SerializedCaptureInfo m_Info = {};
     std::vector<CacheSim::SerializedThread> m_Threads;

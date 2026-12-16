@@ -221,6 +221,81 @@ namespace CacheSimAnalysis
       j.EndObject();
     }
 
+    /// Text for a capture without kCaptureSingleCount.
+    constexpr const char* kOldCountText =
+      "This capture comes from CacheSim 4423c3e or earlier. On Windows 11 build 26200 these versions count each "
+      "instruction, read and write two times. The fill numbers are correct.";
+
+    /// Code of one module in functions without source lines.
+    struct CodeWithoutLines
+    {
+      std::string m_Module;
+      uint32_t    m_Functions = 0;
+      uint64_t    m_Instructions = 0;
+      uint64_t    m_MemoryFills = 0;
+    };
+
+    /// Code without source lines above this share of the instructions or memory fills gives a warning.
+    constexpr double kCodeWithoutLinesWarning = 0.05;
+
+    /// The code without source lines, by module, most instructions first. For this code the PDB has
+    /// no full debug information, so a function name can be the nearest public symbol before it.
+    std::vector<CodeWithoutLines> FindCodeWithoutLines(const Model& m)
+    {
+      std::map<std::string, CodeWithoutLines> modules;
+      for (const Function& f : m.Functions())
+      {
+        const uint64_t fills = f.m_Self.m_Fill[kLevelMemory].m_Fills;
+        if (!f.m_File.empty() || (f.m_Self.m_Instructions == 0 && fills == 0))
+          continue;
+        CodeWithoutLines& c = modules[f.m_Module];
+        c.m_Module = f.m_Module.empty() ? "(no module)" : f.m_Module;
+        ++c.m_Functions;
+        c.m_Instructions += f.m_Self.m_Instructions;
+        c.m_MemoryFills += fills;
+      }
+      std::vector<CodeWithoutLines> result;
+      for (const auto& entry : modules)
+        result.push_back(entry.second);
+      std::sort(result.begin(), result.end(),
+                [](const CodeWithoutLines& a, const CodeWithoutLines& b) { return a.m_Instructions > b.m_Instructions; });
+      return result;
+    }
+
+    double ShareOf(uint64_t part, uint64_t total)
+    {
+      return total ? double(part) / double(total) : 0.0;
+    }
+
+    /// "symbols" key of the capture: how much of the code has source lines.
+    void WriteSymbolCoverage(JsonWriter& j, const Model& m)
+    {
+      const std::vector<CodeWithoutLines> code = FindCodeWithoutLines(m);
+      uint64_t instructions = 0, fills = 0;
+      for (const CodeWithoutLines& c : code)
+      {
+        instructions += c.m_Instructions;
+        fills += c.m_MemoryFills;
+      }
+      j.Key("symbols");
+      j.BeginObject();
+      j.KeyNumber("instructions_with_lines", 1.0 - ShareOf(instructions, m.Totals().m_Instructions), 6);
+      j.KeyNumber("memory_fills_with_lines", 1.0 - ShareOf(fills, m.Totals().m_Fill[kLevelMemory].m_Fills), 6);
+      j.Key("without_lines");
+      j.BeginArray();
+      for (const CodeWithoutLines& c : code)
+      {
+        j.BeginObject();
+        j.KeyString("module", c.m_Module);
+        j.KeyUInt("functions", c.m_Functions);
+        j.KeyUInt("instructions", c.m_Instructions);
+        j.KeyUInt("memory_fills", c.m_MemoryFills);
+        j.EndObject();
+      }
+      j.EndArray();
+      j.EndObject();
+    }
+
     void WriteCapture(JsonWriter& j, const Model& m)
     {
       const CaptureSummary& s = m.Summary();
@@ -251,6 +326,7 @@ namespace CacheSimAnalysis
         j.KeyNumber("duration_seconds", info.m_DurationMicroseconds / 1e6, 3);
       }
       j.KeyUInt("instructions", m.Totals().m_Instructions);
+      j.KeyBool("instructions_counted_once", (s.m_Flags & kCaptureSingleCount) != 0);
       j.KeyUInt("nodes", s.m_NodeCount);
       j.Key("threads");
       j.BeginArray();
@@ -281,6 +357,7 @@ namespace CacheSimAnalysis
         j.KeyUInt("prefetches", info.m_Prefetches);
         j.EndObject();
       }
+      WriteSymbolCoverage(j, m);
       j.EndObject();
     }
 
@@ -322,6 +399,8 @@ namespace CacheSimAnalysis
       j.KeyString("touched_share", "Touched bytes / allocated bytes: how much of the owned memory the capture used at all.");
       j.KeyString("region_density", "Touched bytes / (touched lines * 64) over the whole capture: how much of each touched line was used.");
       j.KeyString("shared_touched_bytes", "Touched bytes that count for more than one region: the program freed a tracked block and allocated a block with another tag at the same address during the capture.");
+      j.KeyString("instructions_counted_once", "False for captures of CacheSim 4423c3e and earlier. On Windows 11 build 26200 these count each instruction, read and write two times. Their fill numbers are correct.");
+      j.KeyString("symbols", "Share of the instructions and memory fills in code with source lines. Code without source lines has only public symbols or no symbols: a function name can be the nearest public symbol before the code, or only an address.");
       j.EndObject();
     }
 
@@ -729,6 +808,39 @@ namespace CacheSimAnalysis
       }
     };
 
+    /// The share of the code with source lines, and a warning when much of the code has none.
+    void SymbolCoverage(Out& out, const Model& m)
+    {
+      const uint64_t total_instructions = m.Totals().m_Instructions;
+      const uint64_t total_fills = m.Totals().m_Fill[kLevelMemory].m_Fills;
+      if (total_instructions == 0)
+        return;
+      const std::vector<CodeWithoutLines> code = FindCodeWithoutLines(m);
+      uint64_t instructions = 0, fills = 0;
+      for (const CodeWithoutLines& c : code)
+      {
+        instructions += c.m_Instructions;
+        fills += c.m_MemoryFills;
+      }
+      const double instruction_share = ShareOf(instructions, total_instructions);
+      const double fill_share = ShareOf(fills, total_fills);
+      std::string line = "Symbols: " + FormatPercent(1.0 - instruction_share) + " of the instructions";
+      if (total_fills)
+        line += " and " + FormatPercent(1.0 - fill_share) + " of the memory fills";
+      out.Line(line + " are in code with source lines");
+      if (instruction_share < kCodeWithoutLinesWarning && fill_share < kCodeWithoutLinesWarning)
+        return;
+
+      std::string modules;
+      for (size_t i = 0; i < code.size() && i < 3; ++i)
+        modules += std::string(i ? ", " : "") + code[i].m_Module + " " + FormatPercent(ShareOf(code[i].m_Instructions, total_instructions));
+      line = "Warning: code without source lines has " + FormatPercent(instruction_share) + " of the instructions";
+      if (total_fills)
+        line += " and " + FormatPercent(fill_share) + " of the memory fills";
+      out.Line(line + " (" + modules + "). Its function names can be wrong: without full debug information, a name can belong to "
+               "the nearest public symbol before the code.");
+    }
+
     void CaptureHeader(Out& out, const Model& m)
     {
       const CaptureSummary& s = m.Summary();
@@ -749,6 +861,9 @@ namespace CacheSimAnalysis
         out.Line("Format version " + std::to_string(s.m_Version) + ": this capture has no fill data. Only the legacy hit and miss counters are available.");
         out.Line("Instructions " + FormatCount(m.Totals().m_Instructions));
       }
+      if (!(s.m_Flags & kCaptureSingleCount))
+        out.Line("Warning: " + std::string(kOldCountText));
+      SymbolCoverage(out, m);
       out.Blank();
     }
 
@@ -1757,7 +1872,18 @@ namespace CacheSimAnalysis
         warnings.push_back("The captures use different CPU models (" + b.m_Model + ", " + c.m_Model + "). The fill numbers are not comparable.");
       const double bi = double(base.Totals().m_Instructions);
       const double ci = double(current.Totals().m_Instructions);
-      if (bi > 0.0 && fabs(ci - bi) / bi > 0.1)
+      bool same_work_after_halving = false;
+      if ((b.m_Flags ^ c.m_Flags) & kCaptureSingleCount)
+      {
+        const bool base_is_old = !(b.m_Flags & kCaptureSingleCount);
+        warnings.push_back(std::string(base_is_old ? "The base" : "The current") +
+                           " capture comes from CacheSim 4423c3e or earlier. On Windows 11 build 26200 its instruction, read and write "
+                           "counts are two times too high, so their changes are not correct. The fill numbers are comparable.");
+        const double old_half = (base_is_old ? bi : ci) / 2.0;
+        const double other = base_is_old ? ci : bi;
+        same_work_after_halving = old_half > 0.0 && fabs(other - old_half) / old_half <= 0.1;
+      }
+      if (bi > 0.0 && fabs(ci - bi) / bi > 0.1 && !same_work_after_halving)
       {
         warnings.push_back("The instruction counts differ by " + FormatPercent((ci - bi) / bi) + ", so the captures did different work. "
                            "Compare utilization, density and per-call numbers. Counts change with the work.");

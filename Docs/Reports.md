@@ -42,6 +42,12 @@ CacheSimReport <capture.csim> [command] [argument] [options]
 | `--resolve`              | Resolves the symbols again, also when the capture has stored symbols. |
 | `--no-write`             | Does not store the resolved symbols in the capture. |
 
+The header of the text reports gives the share of the instructions and memory fills in code with
+source lines. If code without source lines has 5 % or more of the instructions or memory fills, a
+warning names its modules. For this code the PDB has only public symbols: the line views are empty,
+and a function name can be the name of the nearest public symbol before the code. Build the module
+with full debug information, or load its full PDB with `--symbols <dir>` and `--resolve`.
+
 Examples:
 
 ```
@@ -80,6 +86,8 @@ percentage points (`pts`).
 The report starts with warnings when the captures are less comparable:
 
 * The captures use different CPU models.
+* Only one capture counts each instruction one time. The other capture comes from CacheSim 4423c3e
+  or earlier, and its instruction, read and write counts can be two times too high.
 * The instruction counts differ by more than 10 %: the captures did different work. Then compare
   ratios, such as the utilization, and the per-call numbers.
 * The decoder coverage of a capture is below 99.9 %.
@@ -137,7 +145,7 @@ The `full` view (`export --json`) has these keys:
 
 | Key           | Content |
 |---------------|---------|
-| `capture`     | `file`, `format_version`, `model`, `cache` (sizes and ways of each level), `start_time`, `duration_seconds`, `instructions`, `threads`, `decoder` (coverage and unknown instructions), `accesses`. |
+| `capture`     | `file`, `format_version`, `model`, `cache` (sizes and ways of each level), `start_time`, `duration_seconds`, `instructions`, `instructions_counted_once` (false for captures of CacheSim 4423c3e and earlier), `threads`, `decoder` (coverage and unknown instructions), `accesses`, `symbols` (`instructions_with_lines`, `memory_fills_with_lines`, and `without_lines`: the code without source lines for each module). |
 | `definitions` | Text for each number. |
 | `totals`      | `memory` and `l1` fill objects, `instructions`, `l2_data_misses`, `calls` (complete, partial, paths, max_depth, return_mismatches, density). |
 | `functions`   | The functions, sorted by wasted bytes. The top functions also have `histogram_memory`, `histogram_l1`, `byte_use`, `lines` (source lines) and `call_paths`. |

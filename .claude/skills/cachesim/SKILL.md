@@ -64,7 +64,7 @@ Rules:
 - CacheSim traces only threads that have a core (0 to 7). Give the cores before `Start()`.
 - Do not attach a debugger. `Start()` returns false when a debugger is attached.
 - Do not throw C++ exceptions during a capture.
-- A capture runs at about 1.25 M instructions per second for each traced thread. Capture one frame or one function, not a whole level.
+- A capture runs at about 0.5 to 0.7 M instructions per second for each traced thread. Capture one frame or one function, not a whole level.
 
 For an Unreal Engine game, use the hooks in `Integrations/Unreal` of the CacheSim repository
 (see `Docs/Unreal.md`). Then a command-line option captures whole frames:
@@ -91,6 +91,8 @@ Read `capture` and `totals` of the summary JSON. Check these values first:
 |---|---|---|
 | `capture.has_fill_data` | `true` | The capture comes from an old CacheSim version. Capture again. |
 | `capture.decoder.coverage` | 0.999 or more | The memory accesses of unknown instructions (often AVX-512) are missing. Treat the numbers as lower limits and name the gap in the report. |
+| `capture.instructions_counted_once` | `true` | The capture comes from CacheSim 4423c3e or earlier. On Windows 11 build 26200, halve its instruction, read and write counts. Its fill numbers are correct. |
+| `capture.symbols.instructions_with_lines` | 0.95 or more | `capture.symbols.without_lines` names the modules. Their code has only public symbols: the line views are empty, and a function name can belong to another function. Build these modules with full debug information, for an Unreal game with a source engine. Do not report function names from this code as facts. |
 | `capture.model` | The CPU of the user's target platform | Capture again with the right model. |
 | `capture.threads` | The threads that the user wants | A thread without a core is not traced. |
 | `capture.instructions` | The expected order of magnitude | Too few: the capture missed the code. |
@@ -220,8 +222,9 @@ Read `compare.json` (schema `cachesim-counter-compare/1`):
 - `derived.dc_demand_fills_beyond_l2`: compare with the CacheSim memory fills and stack fills.
 - `functions_by_measured_miss_latency`: are the functions of the findings near the top?
 - `rank_correlation`: the CacheSim wasted bytes usually predict the measured miss latency best.
-- The instructions must match the CacheSim instructions within a few percent. On Windows 11 build 26200, CacheSim
-  counts each instruction two times: give `--cachesim-instruction-factor 0.5`.
+- The instructions must match the CacheSim instructions within a few percent. Captures of CacheSim 4423c3e and
+  earlier count each instruction two times on Windows 11 build 26200: for them, give
+  `--cachesim-instruction-factor 0.5`.
 
 Classify each finding: confirmed, partly confirmed, not confirmed or not verified (`Docs/Counters.md`).
 

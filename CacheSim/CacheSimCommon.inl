@@ -522,9 +522,11 @@ namespace CacheSim
   {
     if (!tag || !tag[0])
       return 0;
+    // The pointer search is fast for string literals. It must also compare the text, because a
+    // caller can write different texts into one reused buffer.
     for (uint32_t i = 1; i < g_TagCount; ++i)
     {
-      if (g_TagPointers[i] == tag)
+      if (g_TagPointers[i] == tag && 0 == strncmp(g_TagTexts[i], tag, kTagTextSize - 1))
         return i;
     }
     for (uint32_t i = 1; i < g_TagCount; ++i)
@@ -1414,6 +1416,14 @@ void CacheSimEndCapture(bool save)
 
       begin_section(kSectionCaptureInfo, sizeof info, 1);
       welem(info);
+    }
+
+    {
+      SerializedCaptureFlags flags;
+      memset(&flags, 0, sizeof flags);
+      flags.m_Flags = kCaptureSingleCount;
+      begin_section(kSectionCaptureFlags, sizeof flags, 1);
+      welem(flags);
     }
 
     {
