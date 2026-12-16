@@ -33,12 +33,19 @@ namespace
       m_Paths.Release();
     }
 
+    /// IsTailCallTarget of the trap handler: the answer for the next jump.
+    bool m_JumpLeavesFunction = false;
+
     /// One instruction at `rip`: the trap handler calls the tracker in this order.
     void Step(uint64_t rip, std::initializer_list<std::pair<uint64_t, uint32_t>> reads = {}, bool call = false, bool ret = false,
               uint32_t length = 5)
     {
+      uint64_t jump_rip = 0;
+      const bool tail_call = m_Tracker.TakePendingJump(&jump_rip) && m_JumpLeavesFunction;
       if (m_Tracker.HasPendingCall())
         m_Tracker.PushPendingCall(m_Paths, rip, m_Rsp);
+      else if (tail_call)
+        m_Tracker.PushTailCall(m_Paths, jump_rip, rip, m_Rsp);
       m_Tracker.BeforeInstruction(rip, m_Rsp);
       for (const auto& r : reads)
         m_Tracker.RecordAccess(r.first, r.second, false);
@@ -48,6 +55,14 @@ namespace
         m_Rsp -= 8;
       if (ret)
         m_Rsp += 8;
+    }
+
+    /// An unconditional JMP at `rip`. `leaves_function` is the answer of IsTailCallTarget.
+    void Jump(uint64_t rip, bool leaves_function)
+    {
+      Step(rip);
+      m_Tracker.AfterJump(rip, m_Rsp);
+      m_JumpLeavesFunction = leaves_function;
     }
 
     std::map<uint64_t, FunctionCallStats> Functions()
@@ -116,6 +131,88 @@ TEST_F(TrackerFixture, InclusiveMergesCallees)
   const FunctionCallStats& b = f[0xB000];
   EXPECT_EQ(1u, b.m_SelfLines);
   EXPECT_EQ(4u, b.m_InclUsedBytes);
+}
+
+TEST_F(TrackerFixture, TailCallNestsInTheCaller)
+{
+  m_Tracker.Begin(m_Paths, nullptr, nullptr, 0, 0x1000);
+  Step(0x1000, {}, true);                                   // call A
+  Step(0xA000, { { 0x40000, 8 } });                         // A: 8 bytes of line X
+  const uint32_t path_of_a = m_Tracker.CurrentPath();
+  Jump(0xA005, true);                                       // jmp B at the entry RSP of A: a tail call
+  Step(0xB000, { { 0x40040, 16 } });                        // B: 16 bytes of line Y
+  EXPECT_EQ(3u, m_Tracker.Depth());
+  const uint32_t path_of_b = m_Tracker.CurrentPath();
+  EXPECT_EQ(path_of_a, m_Paths.Parent(path_of_b));
+  EXPECT_EQ(0xA006u, m_Paths.ReturnAddress(path_of_b));     // resolved at - 1: the jump in A
+  Step(0xB005, {}, false, true);                            // ret: ends B and A
+  Step(0x1005);
+  EXPECT_EQ(1u, m_Tracker.Depth());
+  m_Tracker.FinishAll();
+
+  auto f = Functions();
+  const FunctionCallStats& a = f[0xA000];
+  EXPECT_EQ(1u, a.m_Calls);
+  EXPECT_EQ(2u, a.m_Instructions);
+  EXPECT_EQ(1u, a.m_SelfLines);
+  EXPECT_EQ(8u, a.m_SelfUsedBytes);
+  EXPECT_EQ(2u, a.m_InclLines);                             // the line of B counts for the call of A
+  EXPECT_EQ(24u, a.m_InclUsedBytes);
+  const FunctionCallStats& b = f[0xB000];
+  EXPECT_EQ(1u, b.m_Calls);
+  EXPECT_EQ(2u, b.m_Instructions);
+  EXPECT_EQ(1u, b.m_SelfLines);
+  EXPECT_EQ(16u, b.m_InclUsedBytes);
+  EXPECT_EQ(2u, m_Tracker.Totals().m_Calls);
+  EXPECT_EQ(1u, m_Tracker.Totals().m_TailCalls);
+  EXPECT_EQ(0u, m_Tracker.Totals().m_Mismatches);
+}
+
+TEST_F(TrackerFixture, JumpInsideAFunctionIsNotATailCall)
+{
+  m_Tracker.Begin(m_Paths, nullptr, nullptr, 0, 0x1000);
+  Step(0x1000, {}, true);                                   // call A
+  Step(0xA000);
+  Jump(0xA005, false);                                      // the target is in A
+  Step(0xA020, { { 0x40000, 8 } });
+  EXPECT_EQ(2u, m_Tracker.Depth());
+  m_Rsp -= 32;                                              // A allocates stack
+  Jump(0xA025, true);                                       // RSP is below the return address: A is not done
+  Step(0xA040);
+  EXPECT_EQ(2u, m_Tracker.Depth());
+  m_Rsp += 32;
+  Step(0xA045, {}, false, true);
+  Step(0x1005);
+  m_Tracker.FinishAll();
+  EXPECT_EQ(0u, m_Tracker.Totals().m_TailCalls);
+  EXPECT_EQ(1u, Functions()[0xA000].m_Calls);
+  EXPECT_EQ(6u, Functions()[0xA000].m_Instructions);
+}
+
+TEST_F(TrackerFixture, LongTailChainIsLimited)
+{
+  m_Tracker.Begin(m_Paths, nullptr, nullptr, 0, 0x1000);
+  Step(0x1000, {}, true);                                   // call A
+  Step(0xA000);
+  Jump(0xA005, true);                                       // A jumps to B
+  for (int i = 0; i < 40; ++i)
+  {
+    Step(0xB000, { { 0x50000 + uint64_t(i) * 64, 4 } });
+    Jump(0xB005, true);                                     // B jumps to B again
+    EXPECT_LE(m_Tracker.Depth(), 17u);                      // the root, A and at most 15 tail frames
+  }
+  Step(0xB000);
+  Step(0xB010, {}, false, true);
+  Step(0x1005);
+  EXPECT_EQ(1u, m_Tracker.Depth());
+  m_Tracker.FinishAll();
+
+  auto f = Functions();
+  EXPECT_EQ(41u, f[0xB000].m_Calls);
+  EXPECT_EQ(41u, m_Tracker.Totals().m_TailCalls);
+  EXPECT_EQ(1u, f[0xA000].m_Calls);
+  EXPECT_EQ(40u, f[0xA000].m_InclLines);                    // the frames that end early give their lines up
+  EXPECT_EQ(0u, m_Tracker.Totals().m_Mismatches);
 }
 
 TEST_F(TrackerFixture, LongjmpEndsSkippedFrames)

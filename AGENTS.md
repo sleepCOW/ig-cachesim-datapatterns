@@ -30,7 +30,7 @@ Change CacheSim
 | `Tools/CacheSimReport/` | The command-line tool. |
 | `Tools/*.py`, `Tools/CompareChecks/` | Golden tests and compare tests. |
 | `Tools/Counters/` | Verification on the real CPU: the AMD uProf shim and scripts (`AMD/`), and scripts for any CPU. |
-| `Examples/` | Example programs. LayoutPatterns, EdgeCases and RaylibSwarm have expected results. |
+| `Examples/` | Example programs. LayoutPatterns, EdgeCases, RaylibSwarm and the cache checks (`Examples/CacheChecks`) have expected results. |
 | `Integrations/Unreal/` | Capture hooks and counter sessions for Unreal Engine. |
 | `UnitTest/` | Unit tests. They need the googletest submodule. |
 | `UI/` | The original Qt viewer. |

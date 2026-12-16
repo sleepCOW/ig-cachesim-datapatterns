@@ -50,6 +50,7 @@ namespace CacheSim
     kDecodeUnknownSize      = 1u << 4,  ///< A memory operand has no known size. It is not in the list.
     kDecodeBadAddress       = 1u << 5,  ///< An address is zero or outside user space. It is not in the list.
     kDecodeTooManyAccesses  = 1u << 6,  ///< More accesses than kMaxDecodedAccesses. The rest are not in the list.
+    kDecodeJump             = 1u << 7,  ///< Unconditional near JMP. It can be a tail call: see CallTracker::AfterJump.
   };
 
   enum { kMaxDecodedAccesses = 8 };

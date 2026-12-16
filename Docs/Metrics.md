@@ -66,6 +66,17 @@ Per-call data density
 A call starts at the first instruction after a `CALL`. It ends when the stack pointer becomes
 higher than at the start of the call: at the return, or at a `longjmp` out of the call.
 
+A tail call also starts a call. In a tail call, a function jumps (`JMP`) to another function
+after it removed its stack frame. The compiler makes tail calls from calls at the end of a
+function, and Control Flow Guard sends each indirect call through a jump. The call of the target
+ends at the same return as the call of the jumping function, so the jumping function contains the
+lines of its target, as with a `CALL`.
+
+* Windows: CacheSim finds the change of the function with the unwind data of the modules. It does
+  not find a jump between two leaf functions without a stack frame that are next to each other
+  in the code. Then the target is part of the call of the jumping function.
+* Linux: CacheSim does not find tail calls.
+
 For each call, CacheSim collects the distinct data lines that the call touched and the bytes
 that it read or wrote in them:
 
@@ -79,7 +90,7 @@ Over all calls of a function, the reports give:
 |-------------------------|------------|
 | `calls`                 | complete calls in the capture. |
 | `partial_calls`         | calls that started before the capture or did not end before its end. They are not in the other numbers. |
-| `instructions_per_call` | mean number of instructions of a call, with callees. |
+| `instructions_per_call` | mean number of instructions of the function itself in a call, without callees. |
 | `lines_per_call`        | mean number of lines that a call touched. `max_lines_per_call` is the maximum. |
 | `density_per_call`      | distribution of the density over the calls: min, p10, p25, p50, p75, p90, max and mode. |
 | `density`               | used bytes of all calls / (lines of all calls × 64). |
@@ -91,7 +102,7 @@ the reuse of lines between calls. In the column walk above, the per-call density
 
 Stack lines are not counted. A recursive function has one call for each level. The capture
 also counts `return_mismatches`: frames that ended without their own return, for example
-after a `longjmp`.
+after a `longjmp`, and `tail_calls`: the calls that a tail call started.
 
 Sharing between cores
 ---------------------

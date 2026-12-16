@@ -147,7 +147,7 @@ The `full` view (`export --json`) has these keys:
 |---------------|---------|
 | `capture`     | `file`, `format_version`, `model`, `cache` (sizes and ways of each level), `start_time`, `duration_seconds`, `instructions`, `instructions_counted_once` (false for captures of CacheSim 4423c3e and earlier), `threads`, `decoder` (coverage and unknown instructions), `accesses`, `symbols` (`instructions_with_lines`, `memory_fills_with_lines`, and `without_lines`: the code without source lines for each module). |
 | `definitions` | Text for each number. |
-| `totals`      | `memory` and `l1` fill objects, `instructions`, `l2_data_misses`, `calls` (complete, partial, paths, max_depth, return_mismatches, density). |
+| `totals`      | `memory` and `l1` fill objects, `instructions`, `l2_data_misses`, `calls` (complete, partial, paths, max_depth, return_mismatches, tail_calls, density). |
 | `functions`   | The functions, sorted by wasted bytes. The top functions also have `histogram_memory`, `histogram_l1`, `byte_use`, `lines` (source lines) and `call_paths`. |
 | `tree`        | The call tree: `name`, `instructions`, `self_instructions`, `memory`, `l1` and `children` for each node. |
 | `memory`      | `touched_pages`, `touched_bytes`, `shared_touched_bytes`, `regions` (owners) and `allocations`. |

@@ -119,6 +119,14 @@ static void GetCurrentThreadStackRange(uint64_t* low, uint64_t* high)
   *high = 0;
 }
 
+static bool IsTailCallTarget(uint64_t jump_rip, uint64_t target)
+{
+  // The function ranges of .eh_frame are not read yet: a tail call stays in the frame of its caller.
+  (void)jump_rip;
+  (void)target;
+  return false;
+}
+
 static uint64_t ReadSegmentBase(CacheSim::SegmentBase segment)
 {
   unsigned long base = 0;

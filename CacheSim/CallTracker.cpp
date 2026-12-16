@@ -9,6 +9,10 @@ namespace CacheSim
   {
     constexpr uint64_t kUnknownRsp = ~0ull;
 
+    /// Frames on one return address: the frame of the CALL and its chain of tail calls. A loop of
+    /// tail calls must not grow the shadow stack without a limit.
+    constexpr uint32_t kMaxFramesOnOneSlot = 16;
+
     inline uint64_t HashLine(uint64_t line)
     {
       return (line >> kLineShift) * 0x9E3779B97F4A7C15ull;
@@ -175,7 +179,7 @@ namespace CacheSim
     m_FrameCapacity = 256;
     m_Frames = static_cast<Frame*>(m_Allocator.Alloc(size_t(m_FrameCapacity) * sizeof(Frame)));
     m_Depth = 0;
-    m_PendingCall = m_PendingReturn = false;
+    m_PendingCall = m_PendingReturn = m_PendingJump = false;
     m_LastLine = 0;
     m_LastEntry = nullptr;
     m_Functions = StatsMap<FunctionCallStats>();
@@ -401,6 +405,35 @@ namespace CacheSim
     PushFrame(f);
   }
 
+  void CallTracker::PushTailCall(CallPathTable& paths, uint64_t jump_rip, uint64_t rip, uint64_t rsp)
+  {
+    // A JMP does not change RSP. Another value means that the handler did not see the code between.
+    if (!m_Depth || rsp != m_Frames[m_Depth - 1].m_EntryRsp)
+      return;
+
+    // When the chain on this return address is at the limit, the newest tail frame ends before
+    // the next one starts.
+    uint32_t on_slot = 0;
+    for (uint32_t i = m_Depth; i-- > 0 && m_Frames[i].m_EntryRsp == rsp;)
+      ++on_slot;
+    if (on_slot >= kMaxFramesOnOneSlot)
+      PopFrame();
+
+    const Frame& top = m_Frames[m_Depth - 1];
+    Frame f;
+    memset(&f, 0, sizeof f);
+    f.m_EntryRsp = top.m_EntryRsp;
+    f.m_Rip = rip;
+    f.m_ReturnAddress = top.m_ReturnAddress;
+    // The reports resolve a path entry like a return address, at the entry - 1. A JMP has at least
+    // two bytes, so jump_rip + 1 resolves to the jump, also when it is the first instruction of a
+    // function (an import thunk).
+    f.m_Path = paths.Child(top.m_Path, jump_rip + 1);
+    f.m_ParentPath = top.m_Path;
+    PushFrame(f);
+    ++m_Totals.m_TailCalls;
+  }
+
   void CallTracker::BeforeInstruction(uint64_t rip, uint64_t rsp)
   {
     if (m_PendingReturn)
@@ -465,6 +498,26 @@ namespace CacheSim
     {
       m_PendingReturn = true;
     }
+  }
+
+  void CallTracker::AfterJump(uint64_t rip, uint64_t rsp)
+  {
+    if (!m_Depth)
+      return;
+    const uint64_t entry_rsp = m_Frames[m_Depth - 1].m_EntryRsp;
+    if (entry_rsp == kUnknownRsp || rsp != entry_rsp)
+      return;
+    m_PendingJump = true;
+    m_PendingJumpRip = rip;
+  }
+
+  bool CallTracker::TakePendingJump(uint64_t* jump_rip)
+  {
+    if (!m_PendingJump)
+      return false;
+    m_PendingJump = false;
+    *jump_rip = m_PendingJumpRip;
+    return true;
   }
 
   uint32_t CallTracker::CurrentPath() const
@@ -545,6 +598,6 @@ namespace CacheSim
       m_Frames[i].m_Partial = 1;
     while (m_Depth)
       PopFrame();
-    m_PendingCall = m_PendingReturn = false;
+    m_PendingCall = m_PendingReturn = m_PendingJump = false;
   }
 }

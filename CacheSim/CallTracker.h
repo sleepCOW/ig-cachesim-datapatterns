@@ -7,7 +7,9 @@
 ///
 /// The tracker follows CALL and RET instead of a full stack unwind after each call. A frame starts
 /// at the first instruction after a CALL and ends when RSP rises above the address of its return
-/// address, which also covers longjmp and frames that a return skips.
+/// address, which also covers longjmp and frames that a return skips. A tail call (a JMP to another
+/// function) starts a frame on the return address of the current frame: both frames end at the
+/// same RET, so the caller keeps the lines of the callee as with a CALL.
 ///
 /// Each frame collects the cache lines that its own instructions touch (self) and the lines of
 /// its callees (inclusive), with a byte mask for each line. When a frame ends, its line counts and
@@ -108,6 +110,7 @@ namespace CacheSim
     uint64_t m_Returns;
     uint64_t m_Mismatches;      ///< Returns to an address other than the return address (longjmp, unwinding).
     uint64_t m_MaxDepth;
+    uint64_t m_TailCalls;       ///< Frames that PushTailCall started.
   };
 
   class CallTracker
@@ -136,6 +139,19 @@ namespace CacheSim
 
     /// After the instruction: remembers a CALL (with its return address) or a RET.
     void AfterInstruction(bool is_call, bool is_return, uint64_t return_address, uint64_t rsp);
+
+    /// After an unconditional JMP at `rip`. When RSP points to the return address of the current
+    /// frame, the function has no stack data left, and the jump can be a tail call. The trap
+    /// handler then checks the target at the next instruction: see TakePendingJump.
+    void AfterJump(uint64_t rip, uint64_t rsp);
+
+    /// True when the last instruction was a jump that AfterJump kept. Gives its address and forgets it.
+    bool TakePendingJump(uint64_t* jump_rip);
+
+    /// Starts the frame of a tail call from the jump at `jump_rip` to `rip`. The frame has the return
+    /// address and the stack slot of the current frame. Its call path adds `jump_rip + 1`, so the
+    /// call tree shows the function of the jump. Call with the path table locked, before BeforeInstruction.
+    void PushTailCall(CallPathTable& paths, uint64_t jump_rip, uint64_t rip, uint64_t rsp);
 
     /// Call path ID of the current frame.
     uint32_t CurrentPath() const;
@@ -229,6 +245,8 @@ namespace CacheSim
     uint32_t                m_FrameCapacity = 0;
     bool                    m_PendingCall = false;
     bool                    m_PendingReturn = false;
+    bool                    m_PendingJump = false;
+    uint64_t                m_PendingJumpRip = 0;
     uint64_t                m_PendingReturnAddress = 0;
     uint64_t                m_PendingRsp = 0;
     uint64_t                m_LastLine = 0;

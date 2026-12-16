@@ -83,6 +83,12 @@ if (CACHESIM_BUILD_EXAMPLES)
       add_test(NAME EdgeCases_${model}
         COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/Tools/golden_test.py"
           $<TARGET_FILE:EdgeCases> $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden" ${model})
+      # Cache checks: exact counts of programs whose accesses are known.
+      foreach (check CheckBasic CheckCacheModel CheckSharedArray)
+        add_test(NAME ${check}_${model}
+          COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/Tools/golden_test.py"
+            $<TARGET_FILE:${check}> $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden" ${model})
+      endforeach ()
     endforeach ()
 
     # Compare tests: capture one program two times, then check the compare report of the captures.

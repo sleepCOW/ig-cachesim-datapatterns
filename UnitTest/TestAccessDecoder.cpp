@@ -195,6 +195,35 @@ TEST_F(DecoderFixture, IndirectCallReadsPointer)
   ExpectAccess(1, m_Gpr[RAX] + 8, 8, kMemRead);
 }
 
+TEST_F(DecoderFixture, JumpIsFlagged)
+{
+  Decode({ 0xE9, 0x00, 0x01, 0x00, 0x00 });                  // jmp rel32
+  EXPECT_TRUE(m_Insn.m_Flags & kDecodeJump);
+  EXPECT_EQ(0u, m_Insn.m_AccessCount);
+
+  Decode({ 0xFF, 0xE0 });                                    // jmp rax
+  EXPECT_TRUE(m_Insn.m_Flags & kDecodeJump);
+  EXPECT_EQ(0u, m_Insn.m_AccessCount);
+}
+
+TEST_F(DecoderFixture, IndirectJumpReadsPointer)
+{
+  Decode({ 0xFF, 0x25, 0x10, 0x00, 0x00, 0x00 });            // jmp [rip+10h]: an import thunk
+  EXPECT_TRUE(m_Insn.m_Flags & kDecodeJump);
+  ASSERT_EQ(1u, m_Insn.m_AccessCount);
+  ExpectAccess(0, kRip + 6 + 0x10, 8, kMemRead);
+}
+
+TEST_F(DecoderFixture, ConditionalAndFarJumpsAreNotFlagged)
+{
+  Decode({ 0x0F, 0x85, 0x00, 0x01, 0x00, 0x00 });            // jne rel32
+  EXPECT_FALSE(m_Insn.m_Flags & kDecodeJump);
+  Decode({ 0x75, 0x10 });                                    // jne rel8
+  EXPECT_FALSE(m_Insn.m_Flags & kDecodeJump);
+  Decode({ 0xFF, 0x28 });                                    // jmp far [rax]
+  EXPECT_FALSE(m_Insn.m_Flags & kDecodeJump);
+}
+
 TEST_F(DecoderFixture, ReturnReadsRsp)
 {
   Decode({ 0xC3 });                                          // ret

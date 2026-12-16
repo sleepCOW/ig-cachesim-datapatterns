@@ -587,6 +587,10 @@ static uint64_t ReadSegmentBase(CacheSim::SegmentBase segment);
 /// Returns the stack range [low, high) of the calling thread, or zeros. Platform specific.
 static void GetCurrentThreadStackRange(uint64_t* low, uint64_t* high);
 
+/// True when a JMP at `jump_rip` that goes to `target` leaves its function for another function:
+/// a tail call. Platform specific. The trap handler calls it, so it must not take locks.
+static bool IsTailCallTarget(uint64_t jump_rip, uint64_t target);
+
 static int FindLogicalCoreIndex(uint64_t thread_id);
 
 /// Brings the thread state up to date for a new capture generation. Runs on the traced thread.
@@ -685,10 +689,17 @@ static void ProcessInstruction(int core_index, ud_t* ud, uint64_t rip, const uin
     }
 
     CallTracker& calls = tracker->m_Calls;
+    uint64_t jump_rip = 0;
+    const bool tail_call = calls.TakePendingJump(&jump_rip) && IsTailCallTarget(jump_rip, rip);
     if (calls.HasPendingCall())
     {
       AutoSpinLock lock;
       calls.PushPendingCall(g_CallPaths, rip, rsp);
+    }
+    else if (tail_call)
+    {
+      AutoSpinLock lock;
+      calls.PushTailCall(g_CallPaths, jump_rip, rip, rsp);
     }
     calls.BeforeInstruction(rip, rsp);
     calls.CountInstruction();
@@ -716,11 +727,12 @@ static void ProcessInstruction(int core_index, ud_t* ud, uint64_t rip, const uin
   }
 #endif
 
-  // After the locked section: remember a CALL or RET for the next instruction, then release the tracker.
+  // After the locked section: remember a CALL, RET or JMP for the next instruction, then release the tracker.
   struct TrackerScope
   {
     ThreadTracker* m_Tracker;
     uint32_t m_Flags;
+    uint64_t m_Rip;
     uint64_t m_ReturnAddress;
     uint64_t m_Rsp;
 
@@ -729,9 +741,11 @@ static void ProcessInstruction(int core_index, ud_t* ud, uint64_t rip, const uin
       if (!m_Tracker)
         return;
       m_Tracker->m_Calls.AfterInstruction((m_Flags & kDecodeCall) != 0, (m_Flags & kDecodeReturn) != 0, m_ReturnAddress, m_Rsp);
+      if (m_Flags & kDecodeJump)
+        m_Tracker->m_Calls.AfterJump(m_Rip, m_Rsp);
       m_Tracker->m_Busy = 0;
     }
-  } tracker_scope{ tracker, insn.m_Flags, rip + insn.m_Length, rsp };
+  } tracker_scope{ tracker, insn.m_Flags, rip, rip + insn.m_Length, rsp };
 
   // Commit stats for this instruction in a critical section.
   AutoSpinLock lock;
@@ -1078,6 +1092,7 @@ static void HarvestTrackers(std::unordered_map<uint64_t, CacheSim::SerializedCal
     info->m_PartialCalls += totals.m_PartialCalls;
     info->m_Returns += totals.m_Returns;
     info->m_Mismatches += totals.m_Mismatches;
+    info->m_TailCalls += totals.m_TailCalls;
     if (totals.m_MaxDepth > info->m_MaxDepth)
       info->m_MaxDepth = totals.m_MaxDepth;
     ++info->m_Threads;

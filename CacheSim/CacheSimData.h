@@ -278,7 +278,8 @@ namespace CacheSim
     uint64_t m_MaxDepth;
     uint64_t m_Paths;                 ///< Distinct call paths.
     uint64_t m_Threads;
-    uint64_t m_Reserved[9];
+    uint64_t m_TailCalls;             ///< Frames that a tail call (JMP) started. Zero in captures of 7f62bcb and earlier.
+    uint64_t m_Reserved[8];
   };
   static_assert(sizeof(SerializedCallInfo) == 128, "bump version if you're changing this");
 

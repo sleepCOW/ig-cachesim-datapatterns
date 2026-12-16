@@ -374,6 +374,7 @@ namespace CacheSimAnalysis
       j.KeyUInt("paths", ci.m_Paths);
       j.KeyUInt("max_depth", ci.m_MaxDepth);
       j.KeyUInt("return_mismatches", ci.m_Mismatches);
+      j.KeyUInt("tail_calls", ci.m_TailCalls);
       j.KeyNumber("density", m.CallTotals().InclDensity());
       j.EndObject();
     }
@@ -391,7 +392,7 @@ namespace CacheSimAnalysis
       j.KeyString("self", "Counters of the instructions of the function itself. 'inclusive' adds the callees.");
       j.KeyString("l2_data_misses", "Legacy counter: data accesses that missed all simulated cache levels.");
       j.KeyString("invalidated_fills", "Fills that ended because another core wrote the line. With few used bytes per fill, the cores write different bytes of one line: false sharing. With many used bytes, they share the data: true sharing.");
-      j.KeyString("calls", "Per-call data density. A call starts at the first instruction after a CALL and ends at its return. 'lines' are the distinct cache lines that the call touched (with callees), 'density' = used bytes / (lines * 64). Independent of the cache model. Stack lines are not counted.");
+      j.KeyString("calls", "Per-call data density. A call starts at the first instruction after a CALL or a tail call (JMP) and ends at its return. 'lines' are the distinct cache lines that the call touched (with callees), 'density' = used bytes / (lines * 64). Independent of the cache model. Stack lines are not counted.");
       j.KeyString("self_density", "Density of the lines that the instructions of the function itself touched, without callees.");
       j.KeyString("partial_calls", "Calls that started before the capture or ended after it. They are not in the per-call statistics.");
       j.KeyString("unused_bytes", "Bytes in the lines that the calls touched but did not use, summed over the calls.");
@@ -1098,7 +1099,8 @@ namespace CacheSimAnalysis
       const SerializedCallInfo& ci = m.Summary().m_CallInfo;
       out.Heading("Calls (data lines that each call touched)");
       out.Line("Complete calls " + FormatCount(ci.m_Calls) + "   Partial " + FormatCount(ci.m_PartialCalls) + "   Call paths " + FormatCount(ci.m_Paths) +
-               "   Max depth " + std::to_string(ci.m_MaxDepth) + "   Return mismatches " + FormatCount(ci.m_Mismatches));
+               "   Max depth " + std::to_string(ci.m_MaxDepth) + "   Return mismatches " + FormatCount(ci.m_Mismatches) +
+               "   Tail calls " + FormatCount(ci.m_TailCalls));
       out.Line("Per-call view: CacheSimReport <capture> calls");
       out.Blank();
     }

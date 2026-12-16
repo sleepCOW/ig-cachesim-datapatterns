@@ -264,6 +264,12 @@ namespace CacheSim
       emit.Add(rsp, 8, kMemRead);
       return;
 
+    case UD_Ijmp:
+      // A far jump changes CS: it is never a tail call.
+      if (!ud->br_far)
+        out->m_Flags |= kDecodeJump;
+      break; // JMP [mem] also reads the target pointer: see the operand loop.
+
     case UD_Ileave:
       // MOV RSP, RBP then POP RBP.
       emit.Add(gpr[kRbp], 8, kMemRead);

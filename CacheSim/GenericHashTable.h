@@ -159,6 +159,9 @@ public:
     m_Allocator.~HashTableAllocator<Elem>();
     new(&m_Allocator) HashTableAllocator<Elem>;
 
+    if (m_Table)
+      VirtualMemoryFree(m_Table, sizeof(Elem*) * capacity);
+
     m_Count = 0;
     m_Capacity = 0;
     m_Table = nullptr;
@@ -404,6 +407,7 @@ private:
     m_Capacity  = new_capacity;
     m_Table     = new_table;
 
-    VirtualMemoryFree(old_table, old_capacity);
+    if (old_table)
+      VirtualMemoryFree(old_table, sizeof(Elem*) * old_capacity);
   }
 };

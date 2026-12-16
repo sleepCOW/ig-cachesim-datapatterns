@@ -92,6 +92,148 @@ static void GetCurrentThreadStackRange(uint64_t* low, uint64_t* high)
     *low = reinterpret_cast<uint64_t>(tib->StackLimit);
 }
 
+namespace CacheSim
+{
+  /// One entry of the unwind data (.pdata) of a module.
+  struct FunctionRange
+  {
+    uint32_t m_Begin;     ///< RVA of the first byte.
+    uint32_t m_End;       ///< RVA after the last byte.
+    uint32_t m_Chained;   ///< 1 when the entry continues another function (UNW_FLAG_CHAININFO).
+  };
+
+  struct ModuleFunctions
+  {
+    uint64_t m_Base;
+    uint64_t m_End;
+    size_t   m_First;     ///< First entry in g_FunctionRanges.
+    size_t   m_Count;
+  };
+
+  /// The function ranges of all modules, copied at capture start: the trap handler must not call
+  /// the loader (RtlLookupFunctionEntry takes a lock), and a module can unload during the capture.
+  /// Sorted by module base, and by RVA in each module.
+  static std::vector<ModuleFunctions> g_ModuleFunctions;
+  static std::vector<FunctionRange>   g_FunctionRanges;
+}
+
+static void BuildFunctionTable()
+{
+  using namespace CacheSim;
+  g_ModuleFunctions.clear();
+  g_FunctionRanges.clear();
+
+  HMODULE modules[1024];
+  DWORD bytes_needed = 0;
+  if (!EnumProcessModules(GetCurrentProcess(), modules, sizeof modules, &bytes_needed))
+    return;
+  const size_t module_count = std::min(sizeof modules, size_t(bytes_needed)) / sizeof modules[0];
+
+  for (size_t i = 0; i < module_count; ++i)
+  {
+    const uint8_t* base = reinterpret_cast<const uint8_t*>(modules[i]);
+    const IMAGE_DOS_HEADER* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+      continue;
+    const IMAGE_NT_HEADERS64* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+      continue;
+    const uint32_t image_size = nt->OptionalHeader.SizeOfImage;
+    const IMAGE_DATA_DIRECTORY& directory = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    if (!directory.VirtualAddress || directory.VirtualAddress + uint64_t(directory.Size) > image_size)
+      continue;
+
+    ModuleFunctions module;
+    module.m_Base = uint64_t(base);
+    module.m_End = uint64_t(base) + image_size;
+    module.m_First = g_FunctionRanges.size();
+    const RUNTIME_FUNCTION* functions = reinterpret_cast<const RUNTIME_FUNCTION*>(base + directory.VirtualAddress);
+    const size_t function_count = directory.Size / sizeof(RUNTIME_FUNCTION);
+    for (size_t f = 0; f < function_count; ++f)
+    {
+      const RUNTIME_FUNCTION& rf = functions[f];
+      if (rf.EndAddress <= rf.BeginAddress || rf.EndAddress > image_size)
+        continue;
+      // UNWIND_INFO starts with Version (3 bits) and Flags (5 bits). An odd UnwindData refers to
+      // the entry of another function.
+      bool chained = (rf.UnwindData & 1) != 0;
+      if (!chained && rf.UnwindData && rf.UnwindData < image_size)
+        chained = ((base[rf.UnwindData] >> 3) & UNW_FLAG_CHAININFO) != 0;
+      g_FunctionRanges.push_back({ rf.BeginAddress, rf.EndAddress, chained ? 1u : 0u });
+    }
+    module.m_Count = g_FunctionRanges.size() - module.m_First;
+    std::sort(g_FunctionRanges.begin() + module.m_First, g_FunctionRanges.end(),
+              [](const FunctionRange& a, const FunctionRange& b) { return a.m_Begin < b.m_Begin; });
+    if (module.m_Count)
+      g_ModuleFunctions.push_back(module);
+  }
+  std::sort(g_ModuleFunctions.begin(), g_ModuleFunctions.end(),
+            [](const ModuleFunctions& a, const ModuleFunctions& b) { return a.m_Base < b.m_Base; });
+}
+
+/// The module that contains `address`, or null.
+static const CacheSim::ModuleFunctions* FindModuleFunctions(uint64_t address)
+{
+  using namespace CacheSim;
+  size_t low = 0, high = g_ModuleFunctions.size();
+  while (low < high)
+  {
+    const size_t middle = (low + high) / 2;
+    if (g_ModuleFunctions[middle].m_End <= address)
+      low = middle + 1;
+    else
+      high = middle;
+  }
+  return low < g_ModuleFunctions.size() && g_ModuleFunctions[low].m_Base <= address ? &g_ModuleFunctions[low] : nullptr;
+}
+
+/// The part of the code that contains an address: one unwind data entry, or the gap between two
+/// entries. Leaf functions without a stack frame have no unwind data, so they are in the gaps.
+struct CodeRegion
+{
+  const CacheSim::ModuleFunctions* m_Module;   ///< Null outside the modules.
+  size_t                           m_Index;    ///< 2 * entry + 1 in an entry, 2 * next entry in a gap.
+  const CacheSim::FunctionRange*   m_Range;    ///< Null in a gap.
+};
+
+static CodeRegion FindCodeRegion(uint64_t address)
+{
+  using namespace CacheSim;
+  CodeRegion region = { FindModuleFunctions(address), 0, nullptr };
+  if (!region.m_Module)
+    return region;
+  const uint64_t rva = address - region.m_Module->m_Base;
+  const FunctionRange* ranges = g_FunctionRanges.data() + region.m_Module->m_First;
+  size_t low = 0, high = region.m_Module->m_Count;
+  while (low < high)
+  {
+    const size_t middle = (low + high) / 2;
+    if (ranges[middle].m_End <= rva)
+      low = middle + 1;
+    else
+      high = middle;
+  }
+  const bool in_range = low < region.m_Module->m_Count && ranges[low].m_Begin <= rva;
+  region.m_Index = 2 * low + (in_range ? 1 : 0);
+  region.m_Range = in_range ? &ranges[low] : nullptr;
+  return region;
+}
+
+static bool IsTailCallTarget(uint64_t jump_rip, uint64_t target)
+{
+  using namespace CacheSim;
+  // A target with unwind data must be the start of a function.
+  const CodeRegion to = FindCodeRegion(target);
+  if (to.m_Range)
+    return !to.m_Range->m_Chained && target == to.m_Module->m_Base + to.m_Range->m_Begin;
+
+  // A target without unwind data, for example a leaf function without a stack frame: the jump
+  // must leave the function with unwind data or the gap of the jump. A jump between two leaf
+  // functions in one gap is not visible.
+  const CodeRegion from = FindCodeRegion(jump_rip);
+  return from.m_Module != to.m_Module || from.m_Index != to.m_Index;
+}
+
 // ProcessInstruction reads the 16 general purpose registers as one array that starts at Rax.
 static_assert(offsetof(CONTEXT, Rcx) == offsetof(CONTEXT, Rax) + 8 * 1, "CONTEXT register order");
 static_assert(offsetof(CONTEXT, Rsp) == offsetof(CONTEXT, Rax) + 8 * 4, "CONTEXT register order");
@@ -344,6 +486,9 @@ bool CacheSimStartCapture()
 
   // Reset.
   ResetCaptureCounters();
+
+  // Before the other threads stop: one of them can hold the heap lock.
+  BuildFunctionTable();
 
   HANDLE thread_handles[ARRAY_SIZE(s_CoreMappings)];
   int thread_count = 0;
