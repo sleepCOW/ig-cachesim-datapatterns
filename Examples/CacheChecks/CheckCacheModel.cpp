@@ -2,13 +2,13 @@
 //
 // The functions make accesses whose cache behavior is known exactly: LRU evictions, set
 // conflicts, accesses that cross a line boundary, prefetches, string instructions, atomics, bit
-// tests with a register bit offset and an index gather. The last case has a different result for
-// each model, because the Jaguar L2 is smaller than the Zen 2 L2 and L3 together.
+// tests with a register bit offset and an index gather. The checks get the cache sizes and ways
+// from CacheSim/CacheProfiles.h: SetConflict and TouchLines have different results for different models.
 //
-// Usage: CheckCacheModel [--model jaguar|zen2] [--output <file.csim>]
+// Usage: CheckCacheModel [--model <name>] [--output <file.csim>]
 //
 //   SumWords          two calls read the same 64 KB. The L2 keeps the lines, the L1 does not.
-//   SetConflict       9 lines in one L1 set of 8 ways, read in 10 rounds.
+//   SetConflict       one line more than the ways of the L1, all in one L1 set, read in 10 rounds.
 //   StraddleReads     8-byte loads that cross a line boundary.
 //   StraddleSimd      16-byte SSE loads that cross a line boundary.
 //   PrefetchUnused    prefetches of 32 lines that nobody reads.
@@ -35,7 +35,7 @@ namespace
 
   // ---- L1 capacity --------------------------------------------------------------------------------
 
-  constexpr size_t kTwiceBytes = 64 * 1024;   // Two times the L1.
+  constexpr size_t kTwiceBytes = 64 * 1024;   // More than each L1: LRU keeps no line for the second call.
 
   NOINLINE uint64_t SumWords(const uint64_t* words, size_t count)
   {
@@ -55,17 +55,16 @@ namespace
 
   // ---- L1 set conflict ----------------------------------------------------------------------------
 
-  constexpr size_t kConflictLines = 9;
   constexpr size_t kConflictRounds = 10;
 
-  // The lines are 4096 bytes apart: all go into the same L1 set, which has 8 ways. With LRU, 9
-  // lines in a cycle replace each line before its next use: each read is an L1 fill.
-  NOINLINE uint64_t SetConflict(const uint8_t* pages)
+  // The lines are 4096 bytes apart: all go into the same L1 set. With LRU, a cycle of one line more
+  // than the ways of the L1 replaces each line before its next use: each read is an L1 fill.
+  NOINLINE uint64_t SetConflict(const uint8_t* pages, size_t lines)
   {
     uint64_t sum = 0;
     for (size_t round = 0; round < kConflictRounds; ++round)
     {
-      for (size_t i = 0; i < kConflictLines; ++i)
+      for (size_t i = 0; i < lines; ++i)
         sum += *static_cast<const volatile uint8_t*>(pages + i * kPageBytes);
     }
     return sum;
@@ -221,8 +220,8 @@ namespace
     return sum;
   }
 
-  // Jaguar: the 2 MB L2 cannot keep 3 MB, so the second call fills each line from memory again.
-  // Zen 2: the L2 (512 KB) and the L3 (4 MB, a victim cache of the L2) keep all lines.
+  // Without an L3 (Jaguar), the 2 MB L2 cannot keep 3 MB: LRU replaces each line, and the second call
+  // fills each line from memory again. An L3 is a victim cache of the L2, so both together keep the lines.
   NOINLINE uint64_t L2Capacity(const uint8_t* bytes)
   {
     const uint64_t first = TouchLines(bytes, kLargeLines);
@@ -260,6 +259,11 @@ namespace
   const char* kIndexTag = "Model: gather indices";
   const char* kLargeTag = "Model: 3 MB";
 
+  size_t ConflictLines(const CacheSim::CacheGeometry& cache)
+  {
+    return cache.m_L1D.m_Ways + 1;
+  }
+
   /// The fill checks of a function at one level.
   void ExpectFills(Expectations& e, const char* function, const char* level, double fills, double used, double written, const char* why)
   {
@@ -287,7 +291,7 @@ namespace
     e.Exact(r + "memory_fills", fills, why);
   }
 
-  void WriteExpectations(const char* capture, bool zen2)
+  void WriteExpectations(const char* capture, const CacheSim::CacheGeometry& cache)
   {
     Expectations e;
 
@@ -299,10 +303,11 @@ namespace
     e.Exact("functions[ReadTwice].memory.fills", 0, "the callee causes the fills");
     ExpectCall(e, "ReadTwice", 1, twice_lines, 1.0, "the two calls touch the same lines");
 
-    ExpectFills(e, "SetConflict", "memory", kConflictLines, kConflictLines, 0, "the L2 keeps the 9 lines");
-    ExpectFills(e, "SetConflict", "l1", kConflictLines * kConflictRounds, kConflictLines * kConflictRounds, 0,
-                "9 lines in a cycle in 8 ways: each read misses");
-    ExpectCall(e, "SetConflict", 1, kConflictLines, 1.0 / 64.0, "one byte of each line");
+    const double conflict_lines = double(ConflictLines(cache));
+    ExpectFills(e, "SetConflict", "memory", conflict_lines, conflict_lines, 0, "the L2 keeps the lines");
+    ExpectFills(e, "SetConflict", "l1", conflict_lines * kConflictRounds, conflict_lines * kConflictRounds, 0,
+                "a cycle of one line more than the ways: each read misses");
+    ExpectCall(e, "SetConflict", 1, conflict_lines, 1.0 / 64.0, "one byte of each line");
 
     ExpectFills(e, "StraddleReads", "memory", kStraddleLoads + 1, kStraddleLoads * 8, 0, "64 loads touch 65 lines");
     ExpectFills(e, "StraddleReads", "l1", kStraddleLoads + 1, kStraddleLoads * 8, 0, "64 loads touch 65 lines");
@@ -351,8 +356,9 @@ namespace
     ExpectRegion(e, kTableTag, kGatherLines * 4, kGatherLines, kGatherLines, "one word of each line");
     ExpectRegion(e, kIndexTag, kGatherLines * 2, kGatherLines * 2 / 64, kGatherLines * 2 / 64, "all index bytes");
 
-    const double large_fills = double(zen2 ? kLargeLines : 2 * kLargeLines);
-    const char* large_why = zen2 ? "the L2 and the L3 keep 3 MB" : "the 2 MB L2 cannot keep 3 MB";
+    const bool keeps_large = cache.m_L2.m_SizeBytes + cache.m_L3.m_SizeBytes >= kLargeLines * kLineBytes;
+    const double large_fills = double(keeps_large ? kLargeLines : 2 * kLargeLines);
+    const char* large_why = keeps_large ? "the L2 and the L3 keep 3 MB" : "the last cache level cannot keep 3 MB";
     ExpectFills(e, "TouchLines", "memory", large_fills, large_fills, 0, large_why);
     ExpectFills(e, "TouchLines", "l1", 2 * kLargeLines, 2 * kLargeLines, 0, "the L1 cannot keep 3 MB");
     ExpectCall(e, "TouchLines", 2, kLargeLines, 1.0 / 64.0, "one byte of each line");
@@ -371,12 +377,12 @@ int main(int argc, char* argv[])
   Options options;
   if (!ParseOptions(argc, argv, &options) || !StartCacheSim(g_Cs, options))
     return 1;
-  const bool zen2 = options.m_Model == "zen2";
+  const CacheSim::CacheGeometry& cache = CacheSim::FindCacheProfile(options.m_Model.c_str())->m_Geometry;
 
   Block twice, conflict, straddle, simd, prefetch_unused, prefetch_read, copy_source, copy_destination, fill, atomics, bits,
     negative_bits, table, indices, large;
   twice.Allocate(kTwiceBytes, "Model: 64 KB read two times");
-  conflict.Allocate(kConflictLines * kPageBytes, "Model: one L1 set");
+  conflict.Allocate(ConflictLines(cache) * kPageBytes, "Model: one L1 set");
   straddle.Allocate(2 * kPageBytes, kStraddleTag);
   simd.Allocate(kPageBytes, kSimdTag);
   prefetch_unused.Allocate(kPrefetchLines * kLineBytes, "Model: unused prefetches");
@@ -406,7 +412,7 @@ int main(int argc, char* argv[])
 
   uint64_t sink = 0;
   sink += ReadTwice(reinterpret_cast<const uint64_t*>(twice.m_Bytes), kTwiceBytes / sizeof(uint64_t));
-  sink += SetConflict(conflict.m_Bytes);
+  sink += SetConflict(conflict.m_Bytes, ConflictLines(cache));
   sink += StraddleReads(straddle.m_Bytes);
   sink += StraddleSimd(simd.m_Bytes);
   PrefetchUnused(prefetch_unused.m_Bytes);
@@ -431,6 +437,6 @@ int main(int argc, char* argv[])
   printf("Capture: %s\n", capture);
   if (!capture[0])
     return 3;
-  WriteExpectations(capture, zen2);
+  WriteExpectations(capture, cache);
   return 0;
 }

@@ -45,6 +45,38 @@ option(CACHESIM_BUILD_TESTS "Build the unit tests (needs the googletest submodul
 option(CACHESIM_BUILD_EXAMPLES "Build the example programs" ON)
 set(CACHESIM_RAYLIB_DIR "" CACHE PATH "Root of a raylib source tree. When set, the raylib examples are built.")
 
+# The CPU models are the names in the rows of kCacheProfiles. Each model gets the golden tests.
+set(CACHE_PROFILES_FILE "${CMAKE_SOURCE_DIR}/CacheSim/CacheProfiles.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CACHE_PROFILES_FILE}")
+file(STRINGS "${CACHE_PROFILES_FILE}" CACHE_PROFILE_ROWS REGEX "{ CachePreset::k[A-Za-z0-9_]+, \"")
+set(CACHE_MODELS "")
+foreach (row IN LISTS CACHE_PROFILE_ROWS)
+  string(REGEX REPLACE "^[^\"]*\"([^\"]+)\".*$" "\\1" model "${row}")
+  list(APPEND CACHE_MODELS "${model}")
+endforeach ()
+if (NOT CACHE_MODELS)
+  message(FATAL_ERROR "No rows of kCacheProfiles found in ${CACHE_PROFILES_FILE}")
+endif ()
+
+string(REPLACE ";" ", " CACHE_MODELS_TEXT "${CACHE_MODELS}")
+set(CACHESIM_DEFAULT_MODEL "" CACHE STRING "")
+set_property(CACHE CACHESIM_DEFAULT_MODEL PROPERTY STRINGS "" ${CACHE_MODELS})
+# Set the help separately, so that a build folder from an earlier configure also gets the current names.
+set_property(CACHE CACHESIM_DEFAULT_MODEL PROPERTY HELPSTRING
+  "Simulated CPU of the programs that select none at run time: ${CACHE_MODELS_TEXT}. Empty: the name in CacheSim/CacheProfiles.h.")
+if (CACHESIM_DEFAULT_MODEL)
+  if (NOT CACHESIM_DEFAULT_MODEL IN_LIST CACHE_MODELS)
+    message(FATAL_ERROR "Unknown CACHESIM_DEFAULT_MODEL '${CACHESIM_DEFAULT_MODEL}'. The models are: ${CACHE_MODELS_TEXT}")
+  endif ()
+  add_compile_definitions(CACHESIM_DEFAULT_MODEL="${CACHESIM_DEFAULT_MODEL}")
+  message(STATUS "Default CPU model: ${CACHESIM_DEFAULT_MODEL} (from the CMake option)")
+else ()
+  file(STRINGS "${CACHE_PROFILES_FILE}" HEADER_MODEL REGEX "^#define CACHESIM_DEFAULT_MODEL ")
+  string(REGEX REPLACE "^[^\"]*\"([^\"]*)\".*$" "\\1" HEADER_MODEL "${HEADER_MODEL}")
+  message(STATUS "Default CPU model: ${HEADER_MODEL} (from CacheSim/CacheProfiles.h)")
+endif ()
+message(STATUS "To change it: -DCACHESIM_DEFAULT_MODEL=<name>. The names are: ${CACHE_MODELS_TEXT}")
+
 add_subdirectory(udis86)
 add_subdirectory(CacheSim)
 add_subdirectory(Analysis)
@@ -76,7 +108,7 @@ if (CACHESIM_BUILD_EXAMPLES)
   # Golden tests: capture the layout patterns and compare the utilization with the expected ranges.
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if (Python3_FOUND)
-    foreach (model jaguar zen2)
+    foreach (model IN LISTS CACHE_MODELS)
       add_test(NAME LayoutPatterns_${model}
         COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/Tools/golden_test.py"
           $<TARGET_FILE:LayoutPatterns> $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden" ${model})

@@ -6,7 +6,7 @@
 // charge each fill to the function that loaded the line, count the bytes of all functions in that
 // fill, and separate the own lines of a call from the lines of its callees.
 //
-// Usage: CheckSharedArray [--model jaguar|zen2] [--output <file.csim>]
+// Usage: CheckSharedArray [--model <name>] [--output <file.csim>]
 //
 //   OuterPass / ReadTail       the caller reads bytes 0-7 and writes bytes 8-11 of each entity, the
 //                              callee (through a function pointer) reads bytes 48-63.
@@ -19,7 +19,8 @@
 //                              48 bytes before the pointer.
 //   GlobalTable                reads a global array with RIP-relative addresses.
 //   ShiftArray                 moves an array 8 bytes up in place with memmove.
-//   SharedReader / SharedWriter  cores 0, 1 and 4 read the same lines, then core 4 writes them.
+//   SharedReader / SharedWriter  three cores read the same lines, then the third core writes them. The third
+//                              core is in another cluster when the CPU has more than one.
 
 #include "CacheCheck.h"
 
@@ -392,7 +393,14 @@ namespace
     e.Exact(r + "memory_fills", fills, why);
   }
 
-  void WriteExpectations(const char* capture)
+  /// A core in another cluster than cores 0 and 1. A CPU with one cluster gives another core of that cluster.
+  int ThirdCore(const CacheSim::CacheProfile& profile)
+  {
+    const uint32_t per_cluster = CacheSim::GetCoresPerCluster(profile);
+    return int(per_cluster < profile.m_Cores ? per_cluster : 2);
+  }
+
+  void WriteExpectations(const char* capture, const CacheSim::CacheProfile& profile)
   {
     Expectations e;
     const double n = kEntities;
@@ -453,13 +461,15 @@ namespace
     e.Range("functions[ShiftArray].calls.density", 4112.0 / (66 * 64), 4104.0 / (65 * 64) + 0.00006, "4104 bytes in 65 lines");
     ExpectRegion(e, kShiftTag, 4104, 65, 65, "memmove touches [0, 4104)");
 
-    // Three cores. Jaguar: cores 0 and 1 share the L2 of module 0, core 4 is in module 1. Zen 2:
-    // core 1 finds the lines in the L2 of core 0 in the same core complex, core 4 is in the other.
+    // Three cores. Cores 0 and 1 share the last cache level, so core 1 adds no memory fill. The third
+    // core adds one memory fill for each line only when it is in another cluster.
     const double lines = kSharedLines;
-    ExpectFills(e, "SharedReader", "memory", 2 * lines, 2 * lines * 64, lines, "one fill in each cluster; core 4 writes 1 byte of its fills");
-    e.Exact("functions[SharedReader].memory.invalidated_fills", lines, "the write of core 4 ends the fills of the cluster of core 0");
+    const bool two_clusters = CacheSim::GetCoresPerCluster(profile) < profile.m_Cores;
+    const double shared_fills = two_clusters ? 2 * lines : lines;
+    ExpectFills(e, "SharedReader", "memory", shared_fills, shared_fills * 64, lines, "one fill in each cluster; the third core writes 1 byte of its fills");
+    e.Exact("functions[SharedReader].memory.invalidated_fills", two_clusters ? lines : 0, "the write ends the fills of the other cluster only");
     ExpectFills(e, "SharedReader", "l1", 3 * lines, 3 * lines * 64, lines, "one L1 fill on each core");
-    e.Exact("functions[SharedReader].l1.invalidated_fills", 2 * lines, "the write of core 4 ends the L1 fills of cores 0 and 1");
+    e.Exact("functions[SharedReader].l1.invalidated_fills", 2 * lines, "the write ends the L1 fills of cores 0 and 1");
 #if defined(_WIN32)
     // ReadJob ends with a tail call (JMP) to SharedReader on the workers: the call tracker must
     // start a frame for it, and the call of ReadJob must contain its lines.
@@ -470,11 +480,11 @@ namespace
     // The call tracker does not find tail calls on this platform: SharedReader is part of ReadJob.
     ExpectCall(e, "SharedReader", 1, lines, 1.0, 1.0, "the call on core 0");
 #endif
-    ExpectFills(e, "SharedWriter", "memory", 0, 0, 0, "core 4 has the lines already");
-    ExpectFills(e, "SharedWriter", "l1", 0, 0, 0, "core 4 has the lines already");
+    ExpectFills(e, "SharedWriter", "memory", 0, 0, 0, "the third core has the lines already");
+    ExpectFills(e, "SharedWriter", "l1", 0, 0, 0, "the third core has the lines already");
     e.Exact("functions[SharedWriter].memory.invalidated_fills", 0, "no fills");
     ExpectCall(e, "SharedWriter", 1, lines, 1.0 / 64, 1.0 / 64, "1 byte of each line");
-    ExpectRegion(e, kThreadsTag, lines * 64, lines, 2 * lines, "one memory fill in each cluster");
+    ExpectRegion(e, kThreadsTag, lines * 64, lines, shared_fills, "one memory fill in each cluster");
     e.Exact(std::string("memory.regions[") + kThreadsTag + "].writes", lines, "one write for each line");
 
     e.Exact("capture.decoder.unknown_instructions", 0, "the decoder knows all instructions of the capture");
@@ -491,6 +501,8 @@ int main(int argc, char* argv[])
   if (!ParseOptions(argc, argv, &options) || !StartCacheSim(g_Cs, options))
     return 1;
 
+  const CacheSim::CacheProfile& profile = *CacheSim::FindCacheProfile(options.m_Model.c_str());
+
   Block outer, edges, recursive, visited, chain, shift, shared;
   outer.Allocate(kEntities * sizeof(Entity), kOuterTag);
   edges.Allocate(kEdgeValues * sizeof(uint32_t), kEdgeTag);
@@ -506,9 +518,9 @@ int main(int argc, char* argv[])
   g_Cs.TrackAlloc(g_Table, sizeof g_Table, kTableTag);
 
   SharedData shared_data = { shared.m_Bytes };
-  Worker same_cluster, other_cluster;
+  Worker same_cluster, third_core;
   same_cluster.Start(1);
-  other_cluster.Start(4);
+  third_core.Start(ThirdCore(profile));
 
   if (!g_Cs.Start())
   {
@@ -525,16 +537,16 @@ int main(int argc, char* argv[])
   sink += GlobalTable();
   ShiftArray(shift.m_Bytes);
 
-  // Cores 0, 1 and 4 read the lines one after the other, then core 4 writes them.
+  // Three cores read the lines one after the other, then the third core writes them.
   sink += ReadJob(&shared_data);
   sink += same_cluster.Run(&ReadJob, &shared_data);
-  sink += other_cluster.Run(&ReadJob, &shared_data);
-  other_cluster.Run(&WriteJob, &shared_data);
+  sink += third_core.Run(&ReadJob, &shared_data);
+  third_core.Run(&WriteJob, &shared_data);
 
   g_Cs.End();
   g_Sink = sink;
   same_cluster.Stop();
-  other_cluster.Stop();
+  third_core.Stop();
 
   g_Cs.TrackFree(g_Table);
   for (Block* b : { &outer, &edges, &recursive, &visited, &chain, &shift, &shared })
@@ -544,6 +556,6 @@ int main(int argc, char* argv[])
   printf("Capture: %s\n", capture);
   if (!capture[0])
     return 3;
-  WriteExpectations(capture);
+  WriteExpectations(capture, profile);
   return 0;
 }

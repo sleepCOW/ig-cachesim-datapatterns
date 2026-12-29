@@ -20,7 +20,7 @@ The reports show two fill levels:
 
 | Level    | A fill is                                     | The residency lasts while |
 |----------|-----------------------------------------------|---------------------------|
-| `memory` | a line that comes from DRAM                   | Jaguar: the L2 of the module holds the line. Zen 2: an L2 or the L3 of the core complex holds the line. |
+| `memory` | a line that comes from DRAM                   | Jaguar: the L2 of the module holds the line. Models with an L3: an L2 or the L3 of the core complex holds the line. |
 | `l1`     | a line that comes into the L1 data cache of one core | that L1 holds the line. |
 
 Stack lines and instruction fetches are not data fills. The reports count them separately.
@@ -111,8 +111,8 @@ Sharing between cores
 
 * Jaguar: a write removes the line from the L1 caches of the other cores and from the L2 of the
   other module.
-* Zen 2: a write removes the line from the other cores of the core complex and from the other
-  core complex.
+* Models with an L3: a write removes the line from the other cores of the core complex and from
+  the other core complex, if the CPU has one.
 
 The used bytes of these fills tell the cause:
 
