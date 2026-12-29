@@ -3,10 +3,56 @@ CacheSim
 
 CacheSim is a cache simulator from Insomniac Games. It traces a 64-bit Windows program one
 instruction at a time and sends each memory access through a model of a console CPU cache.
+
+This project builds on it. The original tells **where** the cache misses are. This version also
+tells **how much of the fetched memory each function uses**, helps to find the cause, and gives
+people and AI agents the tools to verify the finding on the real CPU.
+
 It needs 64-bit Windows. This version is tested on Windows 11 (build 26200).
 
-For the original design, see [this GDC 2017 slide deck](https://deplinenoise.wordpress.com/2017/03/02/slides-insomniac-games-cachesim/).
+What this project adds
+----------------------
+
+The original CacheSim counts cache hits, cache misses and instructions for each instruction and call
+stack on the AMD Jaguar, and shows them in a Qt viewer. For its design, see
+[this GDC 2017 slide deck](https://deplinenoise.wordpress.com/2017/03/02/slides-insomniac-games-cachesim/).
 The talk is also on the GDC vault with full video.
+
+A miss count does not tell if the data layout is good. Two functions can have the same number of
+misses, but one uses all 64 bytes of each line and the other uses 4. This project adds:
+
+| Area | Addition |
+|------|----------|
+| **Memory use in a function** | The bytes that the traced code used in each fetched line, by function, source line and call path. The data density of each call. The byte offsets of the line that the function uses, to find hot and cold fields. |
+| **Memory efficiency analysis** | Wasted bytes for each function, false sharing between cores, and a memory view that gives the touched memory to its owners. `compare` shows the effect of a change. |
+| **Tools** | `CacheSimReport`, a command-line tool without Qt: text, Markdown, JSON and a self-contained HTML report. Capture hooks for Unreal Engine. |
+| **Low-level profilers** | Scripts and a shim that measure the same range with hardware counters and put the results next to the CacheSim numbers. AMD uProf works now. Intel is to be done. |
+| **AI agents** | A stable JSON schema with the definitions of the numbers, and a [skill](.claude/skills/cachesim/SKILL.md) with the full workflow from the capture to the verified finding. |
+| **Simulation** | A Zen 2 model (PS5, Xbox Series X and S), a SIMD decoder, fixes to the access decoder, and tests with exactly known results. |
+
+For example, one update of 6000 agents in the [RaylibSwarm example](Docs/Examples.md#raylibswarm)
+(Jaguar model), with two layouts of the same data:
+
+| Layout | Memory fills | Utilization | Wasted bytes |
+|--------|--------------|-------------|--------------|
+| One 128-byte struct for each agent | 6851 | 34.2 % | 288.6 KB |
+| Hot fields in a separate 16-byte struct | 2349 | 99.7 % | 452 B |
+
+### From a finding to a verified change
+
+1. **Capture** one frame or one function.
+2. **Read** the reports: which functions waste the most bytes, and why.
+3. **Verify** with hardware counters that the finding causes stalls. CacheSim counts fills, not
+   time, and a real CPU can hide misses with its prefetchers.
+4. **Change** the data layout for the confirmed findings.
+5. **Compare** a new capture with the first one, and verify again.
+
+An AI agent can follow the same steps with the [agent guide](.claude/skills/cachesim/SKILL.md).
+
+| CPU for step 3 | Profiler | Status |
+|----------------|----------|--------|
+| AMD Zen | AMD uProf | Done. Validated on Zen 3. See [Tools/Counters/AMD](Tools/Counters/AMD/README.md). |
+| Intel | Intel VTune Profiler is the candidate | To be done. |
 
 What CacheSim measures
 ----------------------
