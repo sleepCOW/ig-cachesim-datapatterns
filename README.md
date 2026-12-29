@@ -35,7 +35,9 @@ These CPU models are available. The L1D and the L2 are per core, unless the tabl
 | `ryzen5_5600`   | AMD Ryzen 5 5600         | 6      | 32 KB 8-way  | 512 KB 8-way                  | 32 MB 16-way |
 
 The models `zen2`, `ps5` and `xbox_series_x` have the same caches and give the same numbers.
-[CacheSim/CacheProfiles.h](CacheSim/CacheProfiles.h) defines all models and the default model.
+[CacheSim/CacheProfiles.h](CacheSim/CacheProfiles.h) defines all models.
+To select the model at compile time, change `CACHESIM_DEFAULT_MODEL` at the top of that file, or give CMake
+`-DCACHESIM_DEFAULT_MODEL=<name>`. The default is `ps5`. `SetCacheModel` replaces it at run time.
 
 Quick start
 -----------

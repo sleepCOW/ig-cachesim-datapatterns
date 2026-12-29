@@ -196,7 +196,7 @@ view. `UntrackAllocation(Address)` removes it. See "Tracked allocations" in [Cap
 | Option | Default | Effect |
 |--------|---------|--------|
 | `-CacheSim` | off | Loads `CacheSim.dll` at the end of the engine start. Without it, the hooks do nothing. |
-| `-CacheSimModel=<name>` | `zen2` | CPU model: `ps5`, `xbox_series_x`, `zen2` (both consoles), `jaguar` (PS4 and Xbox One), `steam_deck`, `i5_12600` or `ryzen5_5600`. |
+| `-CacheSimModel=<name>` | the model of the `CacheSim.dll` build (`ps5`) | CPU model: `ps5`, `xbox_series_x`, `zen2` (both consoles), `jaguar` (PS4 and Xbox One), `steam_deck`, `i5_12600` or `ryzen5_5600`. |
 | `-CacheSimThreads=<list>` | `GameThread:0` | Threads to trace and their simulated cores. `none`: only the thread that starts the capture. |
 | `-CacheSimFrame=<N>` | none | Captures whole frames, from frame N. |
 | `-CacheSimFrames=<M>` | 1 | Number of frames for `-CacheSimFrame`. |

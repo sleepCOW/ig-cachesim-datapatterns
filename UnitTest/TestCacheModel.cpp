@@ -426,3 +426,9 @@ TEST(CacheProfiles, ValuesInCaptureFiles)
   EXPECT_EQ(5u, uint32_t(CachePreset::kCoreI5_12600));
   EXPECT_EQ(6u, uint32_t(CachePreset::kRyzen5_5600));
 }
+
+TEST(CacheProfiles, CompileTimeDefault)
+{
+  static_assert(kDefaultCachePreset == FindCacheProfile(CACHESIM_DEFAULT_MODEL)->m_Preset, "The default follows the compile-time switch.");
+  EXPECT_EQ(kDefaultCachePreset, CacheModel().GetPreset());
+}

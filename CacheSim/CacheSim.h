@@ -99,7 +99,7 @@ extern "C"
   IG_CACHESIM_API void CacheSimRemoveHandler(void);
 
   /// Select the simulated CPU for the next captures, for example "ps5", "xbox_series_x", "steam_deck",
-  /// "i5_12600" or "ryzen5_5600". CacheSim/CacheProfiles.h has all names and the default.
+  /// "i5_12600" or "ryzen5_5600". CacheSim/CacheProfiles.h has all names and the compile-time default.
   /// The environment variable CACHESIM_MODEL sets the same value at CacheSimInit.
   /// Returns false for an unknown name.
   IG_CACHESIM_API bool CacheSimSetCacheModel(const char* name);

@@ -3,11 +3,19 @@
 #include <stdint.h>
 #include <stdio.h>
 
+/// The compile-time switch: the CPU of all programs that select no CPU at run time.
+/// Change the name here, or build with -DCACHESIM_DEFAULT_MODEL=<name> (CMake option of the same name).
+/// The names are in kCacheProfiles below. An unknown name does not compile.
+#ifndef CACHESIM_DEFAULT_MODEL
+#define CACHESIM_DEFAULT_MODEL "ps5"
+#endif
+
 /// The CPUs that CacheSim can simulate. This is the only place that defines them.
 ///
 /// Select a CPU:
-///  - for one program: CacheSimSetCacheModel("ps5"), or the environment variable CACHESIM_MODEL=ps5.
-///  - for all programs that select no CPU: change kDefaultCachePreset below.
+///  - at compile time: CACHESIM_DEFAULT_MODEL above.
+///  - at run time, for one program: CacheSimSetCacheModel("ps5"), or the environment variable CACHESIM_MODEL=ps5.
+///    The run-time selection replaces the compile-time selection.
 ///
 /// Add a CPU: add a value at the end of CachePreset and a row at the end of kCacheProfiles. The
 /// API, the reports and the examples read the table, and CMake adds the golden tests of the new name.
@@ -25,9 +33,6 @@ namespace CacheSim
     kCoreI5_12600 = 5,
     kRyzen5_5600  = 6,
   };
-
-  /// The CPU of the captures when the program and CACHESIM_MODEL select none.
-  constexpr CachePreset kDefaultCachePreset = CachePreset::kJaguar;
 
   constexpr uint32_t kKiB = 1024;
   constexpr uint32_t kMiB = 1024 * 1024;
@@ -121,6 +126,11 @@ namespace CacheSim
     return nullptr;
   }
 
+  static_assert(FindCacheProfile(CACHESIM_DEFAULT_MODEL) != nullptr, "CACHESIM_DEFAULT_MODEL is not a name in kCacheProfiles.");
+
+  /// The CPU that CACHESIM_DEFAULT_MODEL selects.
+  constexpr CachePreset kDefaultCachePreset = FindCacheProfile(CACHESIM_DEFAULT_MODEL)->m_Preset;
+
   /// Cores that share the last cache level. A line that one of them loads from memory is a hit for the others.
   constexpr uint32_t GetCoresPerCluster(const CacheProfile& profile)
   {
@@ -180,5 +190,4 @@ namespace CacheSim
 
   static_assert(CacheProfileChecks::AreAllValid(), "A row of kCacheProfiles has a geometry that the cache model cannot simulate.");
   static_assert(CacheProfileChecks::AreRowsInOrder(), "Each row of kCacheProfiles needs its own lower-case name and must be at the index of its preset.");
-  static_assert(uint32_t(kDefaultCachePreset) < kCachePresetCount, "kDefaultCachePreset has no row in kCacheProfiles.");
 }

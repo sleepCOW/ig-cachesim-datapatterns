@@ -17,7 +17,7 @@ loads the DLL at run time, so the program does not link to it.
 | `CacheSimSetThreadCoreMapping(id, core)` | `SetThreadCoreMapping(id, core)`     | Gives a thread a simulated core, from 0 to the core count of the model minus 1. The value -1 removes the thread. |
 | `CacheSimStartCapture()`                 | `Start()`                            | Starts a capture. Returns false when a capture runs or a debugger is attached. |
 | `CacheSimEndCapture(save)`               | `End()` saves, `Cancel()` discards   | Stops the capture and writes the file. |
-| `CacheSimSetCacheModel(name)`            | `SetCacheModel(name)`                | Selects the CPU model of the next captures, for example `"ps5"`. The default is `"jaguar"`. See "CPU models". Returns false for an unknown name. |
+| `CacheSimSetCacheModel(name)`            | `SetCacheModel(name)`                | Selects the CPU model of the next captures, for example `"ps5"`. The default is the model of the build. See "CPU models". Returns false for an unknown name. |
 | `CacheSimSetOutputFile(path)`            | `SetOutputFile(path)`                | Sets the file of the next captures. A path that ends with `/` or `\` is a folder. |
 | `CacheSimGetLastCaptureFile()`           | `GetLastCaptureFile()`               | Gives the path of the last capture file, or `""`. |
 | `CacheSimTrackAlloc(ptr, size, tag)`     | `TrackAlloc(ptr, size, tag)`         | Adds an allocation with a tag to the memory view. |
@@ -48,8 +48,11 @@ CPU models
 `CacheSim/CacheProfiles.h` defines the CPU models: `jaguar`, `zen2`, `ps5`, `xbox_series_x`,
 `steam_deck`, `i5_12600` and `ryzen5_5600`. The README has a table of their caches.
 
-* To select a model for a program, use `SetCacheModel(name)` or `CACHESIM_MODEL`.
-* To change the default model, change `kDefaultCachePreset` in the header and build CacheSim.
+* To select the model at compile time, change the name in `CACHESIM_DEFAULT_MODEL` at the top of the
+  header, or configure with `cmake -S . -B build -DCACHESIM_DEFAULT_MODEL=steam_deck`. Then build
+  CacheSim. The default is `ps5`. An unknown name stops the build.
+* To select a model at run time for one program, use `SetCacheModel(name)` or `CACHESIM_MODEL`. This
+  replaces the compile-time model.
 * To add a model, add a value at the end of `CachePreset` and a row at the end of `kCacheProfiles`.
   CMake then adds the golden tests of the model. The compiler rejects a geometry that the
   simulation does not support.

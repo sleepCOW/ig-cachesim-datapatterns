@@ -161,9 +161,9 @@ namespace UE::CacheSim::Private
 		}
 		State.CacheSimInit();
 
-		FString Model = TEXT("zen2");
-		FParse::Value(CommandLine, TEXT("CacheSimModel="), Model);
-		if (!State.CacheSimSetCacheModel(TCHAR_TO_ANSI(*Model)))
+		// Without the option, the model is the one that the build of CacheSim.dll selected.
+		FString Model = TEXT("default of CacheSim.dll");
+		if (FParse::Value(CommandLine, TEXT("CacheSimModel="), Model) && !State.CacheSimSetCacheModel(TCHAR_TO_ANSI(*Model)))
 		{
 			UE_LOG(LogCacheSim, Error, TEXT("Unknown CPU model '%s'. CacheSim/CacheProfiles.h has the names. The captures use the default model."), *Model);
 		}
