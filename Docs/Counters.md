@@ -75,8 +75,8 @@ Architectures and tools
 | Any x64 CPU, Windows PMC trace (ETW) | **To be done.** A prototype exists, not validated. Needs administrator rights. | Windows Performance Recorder of the Windows Performance Toolkit | - |
 | Consoles | Not covered here. | The CPU profiler of the console SDK | - |
 
-Verify on the target CPU when you can. A PC CPU of the same family is an approximation: for example, the zen2
-model of CacheSim (PS5, Xbox Series) has 4 MB of L3 for each core complex, and a desktop Zen 3 has 32 MB.
+Verify on the target CPU when you can. A PC CPU of the same family is an approximation: for example, the ps5
+and xbox_series_x models of CacheSim have 4 MB of L3 for each core complex, and a desktop Zen 3 has 32 MB.
 Thus a desktop CPU gets fewer DRAM fills than a console for the same code.
 
 Tools on the machine

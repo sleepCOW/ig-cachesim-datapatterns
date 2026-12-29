@@ -1,7 +1,6 @@
 #include "CacheSim/CacheModel.h"
 #include "CacheSim/ByteMask.h"
 
-#include <string.h>
 #include <vector>
 
 namespace CacheSim
@@ -13,7 +12,8 @@ namespace CacheSim
     /// One set-associative cache with true LRU replacement.
     struct Cache
     {
-      uint32_t              m_SetMask = 0;
+      uint32_t              m_Sets = 0;
+      bool                  m_PowerOfTwoSets = true;
       uint32_t              m_Ways = 0;
       uint64_t              m_Clock = 0;
       std::vector<uint64_t> m_Tags;     ///< Line address, 0 = empty slot.
@@ -24,8 +24,8 @@ namespace CacheSim
       void Init(uint32_t size_bytes, uint32_t ways)
       {
         const uint32_t lines = size_bytes / kLineSize;
-        const uint32_t sets = lines / ways;
-        m_SetMask = sets - 1;
+        m_Sets = lines / ways;
+        m_PowerOfTwoSets = (m_Sets & (m_Sets - 1)) == 0;
         m_Ways = ways;
         m_Clock = 0;
         m_Tags.assign(lines, 0);
@@ -38,7 +38,11 @@ namespace CacheSim
 
       uint32_t SetBase(uint64_t line) const
       {
-        return uint32_t((line >> kLineShift) & m_SetMask) * m_Ways;
+        // An L3 with a number of slices that is not a power of two (Intel) also has such a set count.
+        // The real CPU selects the slice with a hash that is not public. The modulo spreads the
+        // lines evenly in the same way. The mask gives the same set and avoids a slow division.
+        const uint64_t number = line >> kLineShift;
+        return uint32_t(m_PowerOfTwoSets ? number & (m_Sets - 1) : number % m_Sets) * m_Ways;
       }
 
       int Find(uint64_t line) const
@@ -94,64 +98,17 @@ namespace CacheSim
     };
   }
 
-  const char* GetCachePresetName(CachePreset preset)
-  {
-    switch (preset)
-    {
-    case CachePreset::kJaguar: return "jaguar";
-    case CachePreset::kZen2:   return "zen2";
-    }
-    return "unknown";
-  }
-
-  bool FindCachePreset(const char* name, CachePreset* preset)
-  {
-    if (!name)
-      return false;
-    for (uint32_t i = 0; i < kCachePresetCount; ++i)
-    {
-      const char* candidate = GetCachePresetName(CachePreset(i));
-      size_t k = 0;
-      while (candidate[k] && name[k] && (candidate[k] == (name[k] | 0x20)))
-        ++k;
-      if (candidate[k] == 0 && name[k] == 0)
-      {
-        *preset = CachePreset(i);
-        return true;
-      }
-    }
-    return false;
-  }
-
-  CacheGeometry GetCacheGeometry(CachePreset preset)
-  {
-    CacheGeometry g;
-    memset(&g, 0, sizeof g);
-    switch (preset)
-    {
-    case CachePreset::kJaguar:
-      g.m_L1D = { 32 * 1024, 8, 1 };
-      g.m_L1I = { 32 * 1024, 2, 1 };
-      g.m_L2  = { 2 * 1024 * 1024, 16, 4 };
-      break;
-    case CachePreset::kZen2:
-      g.m_L1D = { 32 * 1024, 8, 1 };
-      g.m_L1I = { 32 * 1024, 8, 1 };
-      g.m_L2  = { 512 * 1024, 8, 1 };
-      g.m_L3  = { 4 * 1024 * 1024, 16, 4 };
-      break;
-    }
-    return g;
-  }
-
   struct CacheModel::Impl
   {
-    CachePreset             m_Preset = CachePreset::kJaguar;
+    CachePreset             m_Preset = kDefaultCachePreset;
+    int                     m_Cores = 1;
+    int                     m_CoresPerCluster = 1;   ///< Cores that share one last-level cache.
+    bool                    m_HasL3 = false;
     ResidencySink*          m_Sink = nullptr;
     Cache                   m_L1D[kMaxCores];
     Cache                   m_L1I[kMaxCores];
-    Cache                   m_L2[kMaxCores];   ///< Jaguar: one per module (2). Zen 2: one per core.
-    Cache                   m_L3[2];           ///< Zen 2: one per cluster.
+    Cache                   m_L2[kMaxCores];   ///< With an L3: one per core. Without an L3: one per cluster.
+    Cache                   m_L3[kMaxCores];   ///< One per cluster, or none.
     std::vector<Residency>  m_Residencies;
     std::vector<uint32_t>   m_FreeResidencies;
 
@@ -251,26 +208,30 @@ namespace CacheSim
       return slot;
     }
 
-    // ---- Jaguar --------------------------------------------------------------------------------
+    // ---- A shared L2 as the last level (Jaguar) ------------------------------------------------
 
-    HitLevel AccessJaguar(int core, uint64_t line, uint64_t mask, AccessMode mode, const AccessContext& ctx, uint8_t fill_flags)
+    HitLevel AccessSharedL2(int core, uint64_t line, uint64_t mask, AccessMode mode, const AccessContext& ctx, uint8_t fill_flags)
     {
-      const int module = (core >> 2) & 1;
+      const int cluster = core / m_CoresPerCluster;
       const bool code = mode == kCodeRead;
       const bool write = mode == kWrite;
-      Cache& l2 = m_L2[module];
+      Cache& l2 = m_L2[cluster];
 
       if (write)
       {
-        // Kick the line out of every other L1 and the other L2 package.
-        for (int c = 0; c < kMaxCores; ++c)
+        // Kick the line out of every other L1 and every other L2.
+        for (int c = 0; c < m_Cores; ++c)
         {
           if (c == core)
             continue;
           InvalidateL1(m_L1D[c], line, kResidencyInvalidated);
           InvalidateL1(m_L1I[c], line, kResidencyInvalidated);
         }
-        InvalidateShared(m_L2[module ^ 1], line, kResidencyInvalidated);
+        for (int other = 0; other < m_Cores / m_CoresPerCluster; ++other)
+        {
+          if (other != cluster)
+            InvalidateShared(m_L2[other], line, kResidencyInvalidated);
+        }
       }
 
       // Start at the L2, because the cache hierarchy is inclusive.
@@ -287,7 +248,7 @@ namespace CacheSim
         {
           const uint64_t victim = l2.m_Tags[s2];
           const uint32_t victim_res = l2.m_Res[s2];
-          for (int c = module * 4; c < module * 4 + 4; ++c)
+          for (int c = cluster * m_CoresPerCluster; c < (cluster + 1) * m_CoresPerCluster; ++c)
           {
             InvalidateL1(m_L1D[c], victim, kResidencyEvicted);
             InvalidateL1(m_L1I[c], victim, kResidencyEvicted);
@@ -320,7 +281,7 @@ namespace CacheSim
       return l2_hit ? kHitL2 : kHitMemory;
     }
 
-    // ---- Zen 2 ---------------------------------------------------------------------------------
+    // ---- An L2 for each core and an L3 for each cluster (Zen, Alder Lake) ----------------------
 
     void VictimToL3(int cluster, uint64_t line, uint32_t res)
     {
@@ -343,7 +304,7 @@ namespace CacheSim
       l3.m_Res[slot] = res;
     }
 
-    void InstallL2Zen2(int core, uint64_t line, uint32_t mem_res)
+    void InstallPrivateL2(int core, uint64_t line, uint32_t mem_res)
     {
       Cache& l2 = m_L2[core];
       const int slot = l2.Victim(line);
@@ -358,16 +319,16 @@ namespace CacheSim
         if (m_Residencies[victim_res].m_Copies > 1)
           ReleaseCopy(victim_res, kResidencyEvicted);   // Another L2 of the cluster keeps the line.
         else
-          VictimToL3(core >> 2, victim, victim_res);     // The L3 is a victim cache of the L2s.
+          VictimToL3(core / m_CoresPerCluster, victim, victim_res);     // The L3 is a victim cache of the L2s.
       }
       l2.m_Tags[slot] = line;
       l2.Touch(slot);
       l2.m_Res[slot] = mem_res;
     }
 
-    HitLevel AccessZen2(int core, uint64_t line, uint64_t mask, AccessMode mode, const AccessContext& ctx, uint8_t fill_flags)
+    HitLevel AccessPrivateL2(int core, uint64_t line, uint64_t mask, AccessMode mode, const AccessContext& ctx, uint8_t fill_flags)
     {
-      const int cluster = core >> 2;
+      const int cluster = core / m_CoresPerCluster;
       const bool code = mode == kCodeRead;
       const bool write = mode == kWrite;
 
@@ -405,7 +366,7 @@ namespace CacheSim
           else
           {
             mem_res = kNoResidency;
-            for (int c = cluster * 4; c < cluster * 4 + 4 && mem_res == kNoResidency; ++c)
+            for (int c = cluster * m_CoresPerCluster; c < (cluster + 1) * m_CoresPerCluster && mem_res == kNoResidency; ++c)
             {
               if (c == core)
                 continue;
@@ -426,7 +387,7 @@ namespace CacheSim
               level = kHitMemory;
             }
           }
-          InstallL2Zen2(core, line, mem_res);
+          InstallPrivateL2(core, line, mem_res);
         }
         s1 = InstallL1(l1, line, mem_res, code, ctx, fill_flags);
       }
@@ -440,8 +401,8 @@ namespace CacheSim
       if (write)
       {
         // The writer holds the line now. Remove all other copies: in its cluster the memory
-        // residency continues with the writer, in the other cluster it ends.
-        for (int c = 0; c < kMaxCores; ++c)
+        // residency continues with the writer, in the other clusters it ends.
+        for (int c = 0; c < m_Cores; ++c)
         {
           if (c == core)
             continue;
@@ -449,23 +410,28 @@ namespace CacheSim
           InvalidateL1(m_L1I[c], line, kResidencyInvalidated);
           InvalidateShared(m_L2[c], line, kResidencyInvalidated);
         }
-        InvalidateShared(m_L3[cluster ^ 1], line, kResidencyInvalidated);
+        for (int other = 0; other < m_Cores / m_CoresPerCluster; ++other)
+        {
+          if (other != cluster)
+            InvalidateShared(m_L3[other], line, kResidencyInvalidated);
+        }
       }
       return level;
     }
 
-    HitLevel AccessLine(int core, uint64_t line, uint64_t mask, AccessMode mode, const AccessContext& ctx, uint8_t fill_flags)
+    HitLevel AccessLine(int thread_core, uint64_t line, uint64_t mask, AccessMode mode, const AccessContext& ctx, uint8_t fill_flags)
     {
-      if (m_Preset == CachePreset::kZen2)
-        return AccessZen2(core, line, mask, mode, ctx, fill_flags);
-      return AccessJaguar(core, line, mask, mode, ctx, fill_flags);
+      const int core = int(uint32_t(thread_core) % uint32_t(m_Cores));
+      if (m_HasL3)
+        return AccessPrivateL2(core, line, mask, mode, ctx, fill_flags);
+      return AccessSharedL2(core, line, mask, mode, ctx, fill_flags);
     }
   };
 
   CacheModel::CacheModel()
     : m_Impl(new Impl)
   {
-    Init(CachePreset::kJaguar, nullptr);
+    Init(kDefaultCachePreset, nullptr);
   }
 
   CacheModel::~CacheModel()
@@ -479,43 +445,34 @@ namespace CacheSim
     m.m_Preset = preset;
     m.m_Sink = sink;
 
-    const CacheGeometry g = GetCacheGeometry(preset);
-    size_t residency_capacity = 0;
+    const CacheProfile& profile = GetCacheProfile(preset);
+    const CacheGeometry& g = profile.m_Geometry;
+    m.m_Cores = int(profile.m_Cores);
+    m.m_CoresPerCluster = int(GetCoresPerCluster(profile));
+    m.m_HasL3 = g.m_L3.m_SizeBytes != 0;
 
-    for (int c = 0; c < kMaxCores; ++c)
+    // Empties all caches of the level. Slots above the cache count of the CPU become unused.
+    auto init_level = [&profile](Cache (&caches)[kMaxCores], const CacheLevelGeometry& level) -> size_t
     {
-      m.m_L1D[c].Init(g.m_L1D.m_SizeBytes, g.m_L1D.m_Ways);
-      m.m_L1I[c].Init(g.m_L1I.m_SizeBytes, g.m_L1I.m_Ways);
-      residency_capacity += g.m_L1D.m_SizeBytes / kLineSize;
-    }
+      const uint32_t count = level.m_SizeBytes ? profile.m_Cores / level.m_CoresPerCache : 0;
+      for (uint32_t i = 0; i < kMaxCores; ++i)
+      {
+        if (i < count)
+          caches[i].Init(level.m_SizeBytes, level.m_Ways);
+        else
+          caches[i] = Cache();
+      }
+      return size_t(count) * (level.m_SizeBytes / kLineSize);
+    };
 
-    const int l2_count = kMaxCores / int(g.m_L2.m_CoresPerCache);
-    for (int i = 0; i < kMaxCores; ++i)
-    {
-      if (i < l2_count)
-      {
-        m.m_L2[i].Init(g.m_L2.m_SizeBytes, g.m_L2.m_Ways);
-        residency_capacity += g.m_L2.m_SizeBytes / kLineSize;
-      }
-      else
-      {
-        m.m_L2[i] = Cache();
-      }
-    }
+    // The L1I has no residencies of its own.
+    size_t residency_capacity = init_level(m.m_L1D, g.m_L1D);
+    init_level(m.m_L1I, g.m_L1I);
+    residency_capacity += init_level(m.m_L2, g.m_L2);
+    residency_capacity += init_level(m.m_L3, g.m_L3);
 
-    const int l3_count = g.m_L3.m_SizeBytes ? kMaxCores / int(g.m_L3.m_CoresPerCache) : 0;
-    for (int i = 0; i < 2; ++i)
-    {
-      if (i < l3_count)
-      {
-        m.m_L3[i].Init(g.m_L3.m_SizeBytes, g.m_L3.m_Ways);
-        residency_capacity += g.m_L3.m_SizeBytes / kLineSize;
-      }
-      else
-      {
-        m.m_L3[i] = Cache();
-      }
-    }
+    // A memory fill gets its residency before the line that it replaces gives one back.
+    ++residency_capacity;
 
     m.m_Residencies.assign(residency_capacity, Residency());
     m.m_FreeResidencies.resize(residency_capacity);
@@ -533,7 +490,7 @@ namespace CacheSim
     HitLevel worst = kHitL1;
     ForEachLine(addr, size ? size : 1, [&](uint64_t line, uint64_t mask)
     {
-      const HitLevel level = m_Impl->AccessLine(core & (kMaxCores - 1), line, mask, mode, ctx, 0);
+      const HitLevel level = m_Impl->AccessLine(core, line, mask, mode, ctx, 0);
       if (level > worst)
         worst = level;
     });
@@ -553,13 +510,13 @@ namespace CacheSim
 
   HitLevel CacheModel::Prefetch(int core, uint64_t addr, const AccessContext& ctx)
   {
-    return m_Impl->AccessLine(core & (kMaxCores - 1), LineAddress(addr), 0, kRead, ctx, kResidencyPrefetch);
+    return m_Impl->AccessLine(core, LineAddress(addr), 0, kRead, ctx, kResidencyPrefetch);
   }
 
   void CacheModel::FlushAll()
   {
     Impl& m = *m_Impl;
-    for (int c = 0; c < kMaxCores; ++c)
+    for (int c = 0; c < m.m_Cores; ++c)
     {
       Cache* l1s[2] = { &m.m_L1D[c], &m.m_L1I[c] };
       for (Cache* l1 : l1s)
@@ -572,7 +529,7 @@ namespace CacheSim
       }
     }
 
-    Cache* shared[kMaxCores + 2];
+    Cache* shared[2 * kMaxCores];
     int shared_count = 0;
     for (Cache& c : m.m_L2)
       shared[shared_count++] = &c;

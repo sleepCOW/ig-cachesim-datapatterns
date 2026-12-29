@@ -46,6 +46,7 @@ ctest --test-dir build -C Release
 
 Rules:
 
+* `CacheSim/CacheProfiles.h` is the only place that defines the CPU models. Do not write model names or cache sizes in other code.
 * The JSON schema `cachesim-report/1` changes only by new keys. Do not remove or rename a key.
 * When a change can change the numbers, run all CTest tests. Update `Docs/Metrics.md` and the expected ranges when the numbers change on purpose.
 * Write the documentation in ASD-STE100 Simplified Technical English.

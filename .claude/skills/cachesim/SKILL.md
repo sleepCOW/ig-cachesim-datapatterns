@@ -28,6 +28,9 @@ cmake -G "Visual Studio 17 2022" -A x64 -S . -B build
 cmake --build build --config Release
 ```
 
+To select the simulated CPU at compile time, add `-DCACHESIM_DEFAULT_MODEL=<name>` to the first command.
+CMake prints the names. `SetCacheModel` replaces this selection at run time.
+
 ## Workflow
 
 1. Get a capture. See "Make a capture".
@@ -50,7 +53,7 @@ A capture comes from a program that calls the CacheSim API around the code to ex
 
 CacheSim::DynamicLoader cachesim;
 cachesim.Init();
-cachesim.SetCacheModel("zen2");          // PS5 and Xbox Series. "jaguar": PS4 and Xbox One.
+cachesim.SetCacheModel("ps5");           // Or xbox_series_x, steam_deck, i5_12600, ryzen5_5600, jaguar (PS4, Xbox One).
 cachesim.SetOutputFile("captures/");
 cachesim.SetThreadCoreMapping(cachesim.GetCurrentThreadId(), 0);
 cachesim.Start();
@@ -61,7 +64,7 @@ printf("Capture: %s\n", cachesim.GetLastCaptureFile());
 
 Rules:
 
-- CacheSim traces only threads that have a core (0 to 7). Give the cores before `Start()`.
+- CacheSim traces only threads that have a core: 0 to 7, `steam_deck` 0 to 3, `i5_12600` and `ryzen5_5600` 0 to 5. Give the cores before `Start()`.
 - Do not attach a debugger. `Start()` returns false when a debugger is attached.
 - Do not throw C++ exceptions during a capture.
 - A capture runs at about 0.5 to 0.7 M instructions per second for each traced thread. Capture one frame or one function, not a whole level.

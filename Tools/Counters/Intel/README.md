@@ -196,13 +196,14 @@ Read the results
 Validation on the Raptor Lake machine
 -------------------------------------
 
-`Examples/LayoutPatterns`, 3000 executions, two runs of each preset, next to a zen2 capture of the same range:
+`Examples/LayoutPatterns`, 3000 executions, two runs of each preset, next to a capture of the same range with the default
+model `ps5`. The model `i5_12600` has the caches of an Intel CPU, and gives the same numbers for this example within 0.1 %:
 
 | Check | CacheSim | VTune |
 |-------|---------:|------:|
 | Instructions of one execution | 4,710,613 | 4,707,007 (10 runs, 4.70 M to 4.72 M) |
 | Loads (reads) | 966,706 | 975,881 |
-| Lines into the L1D | 308,000 | 339,710 |
+| Lines into the L1D | 315,288 | 339,710 |
 | Samples of other threads | - | 0 % |
 | Samples of the measured thread outside the range | - | Less than 0.3 % |
 
@@ -214,7 +215,7 @@ The functions of the example have a known access pattern, and the counters show 
 | `RandomGather` | 58,044 | 0.56 | 72 % | 0 % | 58,711 | Confirmed. |
 | `StridedWrite` | 32,768 | 0.58 | 1 % | 95 % | 0 | Confirmed. Only the store numbers show it. |
 | `FullCopy` | 32,771 | 1.33 | 45 % | 29 % | 2,930 | Partly confirmed: the prefetchers get most lines. |
-| `PackedStruct` | 8,193 | 3.47 | 10 % | 0 % | 18 | Not confirmed: the prefetchers hide the misses. |
+| `PackedStruct` | 8,192 | 3.47 | 10 % | 0 % | 18 | Not confirmed: the prefetchers hide the misses. |
 
 The overhead values of the presets compare the median time with one run without VTune (1022 µs). The spread between
 runs is also up to about 10 %, so small values are not exact.

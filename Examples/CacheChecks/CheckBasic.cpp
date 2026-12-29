@@ -4,7 +4,7 @@
 // fills, used bytes and written bytes for each function, the exact per-call lines and density, and
 // the exact touched bytes of each block in the memory view.
 //
-// Usage: CheckBasic [--model jaguar|zen2] [--output <file.csim>]
+// Usage: CheckBasic [--model <name>] [--output <file.csim>]
 //
 //   ReadAll             reads all bytes of 128 lines.
 //   ReadOneBytePerLine  reads 1 byte of each of 256 lines.

@@ -234,7 +234,7 @@ namespace CacheSim
   static uint32_t g_ThreadCount;
 
   /// Options for the next capture.
-  static CachePreset g_CachePreset = CachePreset::kJaguar;
+  static CachePreset g_CachePreset = kDefaultCachePreset;
   static char g_OutputPath[512];
   static char g_LastCaptureFile[512];
 
@@ -909,10 +909,10 @@ __declspec(dllexport)
 bool CacheSimSetCacheModel(const char* name)
 {
   using namespace CacheSim;
-  CachePreset preset;
-  if (!FindCachePreset(name, &preset))
+  const CacheProfile* profile = FindCacheProfile(name);
+  if (!profile)
     return false;
-  g_CachePreset = preset;
+  g_CachePreset = profile->m_Preset;
   return true;
 }
 
@@ -994,7 +994,10 @@ static void ReadEnvironmentOptions()
   if (const char* model = getenv("CACHESIM_MODEL"))
   {
     if (!CacheSimSetCacheModel(model))
-      fprintf(stderr, "CacheSim: unknown CACHESIM_MODEL '%s' (use jaguar or zen2)\n", model);
+    {
+      fprintf(stderr, "CacheSim: unknown CACHESIM_MODEL '%s'. The models are:\n", model);
+      CacheSim::PrintCacheProfiles(stderr);
+    }
   }
   if (const char* output = getenv("CACHESIM_OUTPUT"))
   {
@@ -1193,6 +1196,20 @@ namespace
 #if defined(_MSC_VER)
     OutputDebugStringA(msg);
 #endif
+
+    const CacheProfile& profile = GetCacheProfile(g_CachePreset);
+    for (uint32_t i = 0; i < g_ThreadCount; ++i)
+    {
+      const uint32_t core = uint32_t(g_Threads[i].m_Core);
+      if (core < profile.m_Cores)
+        continue;
+      snprintf(msg, sizeof msg, "CacheSim: warning: thread %llu is on core %u, but the model %s has %u cores. The simulation used core %u.\n",
+        (unsigned long long)g_Threads[i].m_ThreadId, core, profile.m_Name, profile.m_Cores, core % profile.m_Cores);
+      fputs(msg, stderr);
+#if defined(_MSC_VER)
+      OutputDebugStringA(msg);
+#endif
+    }
   }
 }
 

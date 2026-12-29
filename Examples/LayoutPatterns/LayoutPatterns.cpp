@@ -4,11 +4,12 @@
 // that the function uses. The program captures all patterns in one capture and writes the
 // expected ranges next to the capture as <capture>.expected.json, so a test can compare.
 //
-// Usage: LayoutPatterns [--model jaguar|zen2] [--output <file.csim>]
+// Usage: LayoutPatterns [--model <name>] [--output <file.csim>]
 //        LayoutPatterns --counters <N> [--counters-out <folder>] [--vtune <CacheSimVTune.dll>] [--uprof <CacheSimUProf.dll>]
 //
 // --counters measures N executions of the same range on the real CPU, without a capture (Docs/Counters.md, Windows only).
 
+#include "CacheSim/CacheProfiles.h"
 #include "CacheSim/CacheSim.h"
 
 #include <stdint.h>
@@ -86,7 +87,7 @@ namespace
     return state >> 8;
   }
 
-  // Each pattern has its own data. With a large last-level cache (Zen 2), a pattern that reads
+  // Each pattern has its own data. With a large last-level cache, a pattern that reads
   // lines another pattern loaded adds its bytes to the fills of the other pattern.
   struct Data
   {
@@ -380,7 +381,7 @@ namespace
 
 int main(int argc, char* argv[])
 {
-  const char* model = "jaguar";
+  const char* model = CacheSim::GetCacheProfile(CacheSim::kDefaultCachePreset).m_Name;
   const char* output = nullptr;
 #if defined(_WIN32)
   CacheSim::CounterSession::Options counters;
@@ -420,7 +421,8 @@ int main(int argc, char* argv[])
 
   if (!cachesim.SetCacheModel(model))
   {
-    fprintf(stderr, "Unknown model %s\n", model);
+    fprintf(stderr, "Unknown model %s. The models are:\n", model);
+    CacheSim::PrintCacheProfiles(stderr);
     return 1;
   }
   if (output)

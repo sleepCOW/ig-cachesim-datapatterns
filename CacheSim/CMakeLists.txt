@@ -30,6 +30,7 @@ add_library(CacheSimCore STATIC
   ByteMask.h
   CacheModel.cpp
   CacheModel.h
+  CacheProfiles.h
   CallTracker.cpp
   CallTracker.h
   CacheSimInternals.h

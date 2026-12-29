@@ -68,12 +68,22 @@ What CacheSim measures
 * **Memory view**: the touched pages and lines of the address space, with access counts, memory
   fills and owners. Owners are tagged allocations, module images and thread stacks.
 
-Two CPU models are available:
+These CPU models are available. The L1D and the L2 are per core, unless the table says otherwise:
 
-| Model    | Consoles                 | Caches                                                                   |
-|----------|--------------------------|--------------------------------------------------------------------------|
-| `jaguar` | PS4, Xbox One            | 2 modules of 4 cores. L1D 32 KB 8-way per core. L2 2 MB 16-way per module. |
-| `zen2`   | PS5, Xbox Series X and S | 2 core complexes of 4 cores. L1D 32 KB 8-way and L2 512 KB 8-way per core. L3 4 MB 16-way per complex. |
+| Model           | CPU                      | Cores  | L1D          | L2                            | L3 |
+|-----------------|--------------------------|--------|--------------|-------------------------------|----|
+| `jaguar`        | PS4, Xbox One            | 2 x 4  | 32 KB 8-way  | 2 MB 16-way for each 4 cores  | none |
+| `zen2`          | PS5, Xbox Series X and S | 2 x 4  | 32 KB 8-way  | 512 KB 8-way                  | 4 MB 16-way for each 4 cores |
+| `ps5`           | PS5                      | 2 x 4  | 32 KB 8-way  | 512 KB 8-way                  | 4 MB 16-way for each 4 cores |
+| `xbox_series_x` | Xbox Series X            | 2 x 4  | 32 KB 8-way  | 512 KB 8-way                  | 4 MB 16-way for each 4 cores |
+| `steam_deck`    | Steam Deck               | 4      | 32 KB 8-way  | 512 KB 8-way                  | 4 MB 16-way |
+| `i5_12600`      | Intel Core i5-12600      | 6      | 48 KB 12-way | 1.25 MB 10-way                | 18 MB 12-way |
+| `ryzen5_5600`   | AMD Ryzen 5 5600         | 6      | 32 KB 8-way  | 512 KB 8-way                  | 32 MB 16-way |
+
+The models `zen2`, `ps5` and `xbox_series_x` have the same caches and give the same numbers.
+[CacheSim/CacheProfiles.h](CacheSim/CacheProfiles.h) defines all models.
+To select the model at compile time, change `CACHESIM_DEFAULT_MODEL` at the top of that file, or give CMake
+`-DCACHESIM_DEFAULT_MODEL=<name>`. The default is `ps5`. `SetCacheModel` replaces it at run time.
 
 Quick start
 -----------
@@ -87,7 +97,7 @@ Quick start
 
 CacheSim::DynamicLoader cachesim;
 cachesim.Init();
-cachesim.SetCacheModel("zen2");
+cachesim.SetCacheModel("ps5");
 cachesim.SetOutputFile("captures/");
 cachesim.SetThreadCoreMapping(cachesim.GetCurrentThreadId(), 0);
 
@@ -160,9 +170,21 @@ need symbols and source lines.
 | `CACHESIM_BUILD_UI`       | ON      | Build CacheSimUI when CMake finds Qt 5.                                |
 | `CACHESIM_BUILD_TESTS`    | ON      | Build the unit tests when the googletest submodule is present.         |
 | `CACHESIM_BUILD_EXAMPLES` | ON      | Build the examples and add the golden tests to CTest.                  |
+| `CACHESIM_DEFAULT_MODEL`  | (empty) | The simulated CPU: a name from the table of CPU models. Empty: the name in `CacheSim/CacheProfiles.h`, which is `ps5`. |
 | `CACHESIM_RAYLIB_DIR`     | (empty) | Root of a raylib source tree. When set, the raylib examples are built. |
 | `CACHESIM_UPROF_DIR`      | `C:/Program Files/AMD/AMDuProf` | Install folder of AMD uProf. When its SDK is there, `CacheSimUProf.dll` is built (see `Tools/Counters/AMD`). |
 | `CACHESIM_VTUNE_DIR`      | `C:/Program Files (x86)/Intel/oneAPI/vtune/latest` | Install folder of Intel VTune Profiler. When it is there, `CacheSimVTune.dll` is built (see `Tools/Counters/Intel`). |
+
+To build for another CPU, for example the Steam Deck:
+
+```
+cmake -S . -B build -DCACHESIM_DEFAULT_MODEL=steam_deck
+cmake --build build --config Release
+```
+
+CMake keeps the option in the build folder, and the option replaces the name in the header. To use the header
+again, configure with `-DCACHESIM_DEFAULT_MODEL=`. Each configure prints the selected CPU and all names.
+`cmake -LH -N build` shows the options with their help, and `cmake-gui` has a list of the CPUs.
 
 Only the 64-bit (x64) configuration is supported. `CacheSim/CacheSimLinux.cpp` has a Linux port,
 but the features in this version are not tested on Linux.

@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 
+#include "CacheSim/CacheProfiles.h"
 #include "CacheSim/CacheSimInternals.h"
 
 /// Set-associative cache hierarchy with one byte mask for each cached line.
@@ -12,34 +13,6 @@
 /// gives it to a ResidencySink, which charges it to the instruction that caused the fill.
 namespace CacheSim
 {
-  enum class CachePreset : uint32_t
-  {
-    kJaguar = 0,  ///< AMD Jaguar (PS4, Xbox One): 2 modules of 4 cores, 32 KB L1D, shared 2 MB L2.
-    kZen2   = 1,  ///< AMD Zen 2 console CPU (PS5, Xbox Series): 2 clusters of 4 cores, 512 KB L2 per core, 4 MB L3 per cluster.
-  };
-
-  enum { kCachePresetCount = 2, kMaxCores = 8 };
-
-  const char* GetCachePresetName(CachePreset preset);
-  bool FindCachePreset(const char* name, CachePreset* preset);
-
-  struct CacheLevelGeometry
-  {
-    uint32_t m_SizeBytes;
-    uint32_t m_Ways;
-    uint32_t m_CoresPerCache;   ///< Cores that share one cache of this level.
-  };
-
-  struct CacheGeometry
-  {
-    CacheLevelGeometry m_L1D;
-    CacheLevelGeometry m_L1I;
-    CacheLevelGeometry m_L2;
-    CacheLevelGeometry m_L3;    ///< Size 0: no L3.
-  };
-
-  CacheGeometry GetCacheGeometry(CachePreset preset);
-
   /// Level of a residency.
   enum FillLevel : uint8_t
   {
@@ -88,7 +61,7 @@ namespace CacheSim
   {
     kHitL1      = 0,
     kHitL2      = 1,
-    kHitL3      = 2,          ///< Zen 2: the L3 or the L2 of another core in the same cluster.
+    kHitL3      = 2,          ///< The L3, or the L2 of another core in the same cluster.
     kHitMemory  = 3,
   };
 
@@ -105,7 +78,7 @@ namespace CacheSim
 
     CachePreset GetPreset() const;
 
-    /// Simulates an access of `size` bytes. Returns the legacy result (worst over the lines).
+    /// Simulates an access of `size` bytes. A core number above the cores of the CPU wraps around. Returns the legacy result (worst over the lines).
     AccessResult Access(int core, uint64_t addr, uint32_t size, AccessMode mode,
                         const AccessContext& ctx = AccessContext(), HitLevel* deepest = nullptr);
 
