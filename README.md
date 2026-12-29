@@ -170,8 +170,20 @@ need symbols and source lines.
 | `CACHESIM_BUILD_UI`       | ON      | Build CacheSimUI when CMake finds Qt 5.                                |
 | `CACHESIM_BUILD_TESTS`    | ON      | Build the unit tests when the googletest submodule is present.         |
 | `CACHESIM_BUILD_EXAMPLES` | ON      | Build the examples and add the golden tests to CTest.                  |
+| `CACHESIM_DEFAULT_MODEL`  | (empty) | The simulated CPU: a name from the table of CPU models. Empty: the name in `CacheSim/CacheProfiles.h`, which is `ps5`. |
 | `CACHESIM_RAYLIB_DIR`     | (empty) | Root of a raylib source tree. When set, the raylib examples are built. |
 | `CACHESIM_UPROF_DIR`      | `C:/Program Files/AMD/AMDuProf` | Install folder of AMD uProf. When its SDK is there, `CacheSimUProf.dll` is built (see `Tools/Counters/AMD`). |
+
+To build for another CPU, for example the Steam Deck:
+
+```
+cmake -S . -B build -DCACHESIM_DEFAULT_MODEL=steam_deck
+cmake --build build --config Release
+```
+
+CMake keeps the option in the build folder, and the option replaces the name in the header. To use the header
+again, configure with `-DCACHESIM_DEFAULT_MODEL=`. Each configure prints the selected CPU and all names.
+`cmake -LH -N build` shows the options with their help, and `cmake-gui` has a list of the CPUs.
 
 Only the 64-bit (x64) configuration is supported. `CacheSim/CacheSimLinux.cpp` has a Linux port,
 but the features in this version are not tested on Linux.

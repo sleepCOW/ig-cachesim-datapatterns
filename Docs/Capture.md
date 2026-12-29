@@ -50,7 +50,8 @@ CPU models
 
 * To select the model at compile time, change the name in `CACHESIM_DEFAULT_MODEL` at the top of the
   header, or configure with `cmake -S . -B build -DCACHESIM_DEFAULT_MODEL=steam_deck`. Then build
-  CacheSim. The default is `ps5`. An unknown name stops the build.
+  CacheSim. The default is `ps5`. An unknown name stops the build. The CMake option replaces the name
+  in the header until you configure with `-DCACHESIM_DEFAULT_MODEL=`.
 * To select a model at run time for one program, use `SetCacheModel(name)` or `CACHESIM_MODEL`. This
   replaces the compile-time model.
 * To add a model, add a value at the end of `CachePreset` and a row at the end of `kCacheProfiles`.

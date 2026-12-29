@@ -28,6 +28,9 @@ cmake -G "Visual Studio 17 2022" -A x64 -S . -B build
 cmake --build build --config Release
 ```
 
+To select the simulated CPU at compile time, add `-DCACHESIM_DEFAULT_MODEL=<name>` to the first command.
+CMake prints the names. `SetCacheModel` replaces this selection at run time.
+
 ## Workflow
 
 1. Get a capture. See "Make a capture".
