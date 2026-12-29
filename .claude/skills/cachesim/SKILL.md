@@ -1,6 +1,6 @@
 ---
 name: cachesim
-description: Capture and analyze the cache use of a Windows program or an Unreal Engine game with CacheSim, compare two captures, and verify the findings on the real CPU with hardware counters (AMD uProf). CacheSim reports the used bytes of each fetched cache line, per-call data density, false sharing between cores and a memory view, for console CPU models (Jaguar, Zen 2). Use this skill when the user asks about cache misses, memory bandwidth, data layout, false sharing or memory stalls, or gives a .csim capture.
+description: Capture and analyze the cache use of a Windows program or an Unreal Engine game with CacheSim, compare two captures, and verify the findings on the real CPU with hardware counters (AMD uProf, Intel VTune). CacheSim reports the used bytes of each fetched cache line, per-call data density, false sharing between cores and a memory view, for console CPU models (Jaguar, Zen 2). Use this skill when the user asks about cache misses, memory bandwidth, data layout, false sharing or memory stalls, or gives a .csim capture.
 ---
 
 # CacheSim analysis
@@ -192,7 +192,7 @@ The vendor tools are not in the repository. Find the CPU and check the tools bef
 | CPU | Tool and default path | Check | Where to get it | Guide |
 |---|---|---|---|---|
 | AMD Zen | AMD uProf, `C:\Program Files\AMD\AMDuProf\bin\AMDuProfCLI.exe` | `AMDuProfCLI info --system`: `Core PMC: Yes`, `IBS: Yes`, `Hypervisor Enabled: No` | https://www.amd.com/en/developer/uprof.html | `Tools/Counters/AMD/README.md` |
-| Intel | To be done | - | - | - |
+| Intel Core | Intel VTune Profiler, `C:\Program Files (x86)\Intel\oneAPI\vtune\latest\bin64\vtune.exe` | `vtune --version`, and `sc.exe query sepdrv5` shows `RUNNING`. The hardware events need an administrator shell. | https://www.intel.com/content/www/us/en/developer/tools/oneapi/vtune-profiler.html | `Tools/Counters/Intel/README.md` |
 | Any | Python 3.8 or later | `python --version` | https://www.python.org/downloads/ | - |
 
 Find the CPU with `Get-CimInstance Win32_Processor | Select-Object Name` in PowerShell.
@@ -213,15 +213,45 @@ Find the CPU with `Get-CimInstance Win32_Processor | Select-Object Name` in Powe
 4. Run `uprof_scope.py` for each run and `uprof_compare.py` for all runs, with the CacheSim function list
    (`top --format json --limit 100000 --min-fills 0`) and, for the parts, the map of `Tools/Counters/cachesim_parts.py`.
 
+### 2. Measure (Intel)
+
+1. The program needs a counter session around the range of the capture. In Unreal, use the hooks
+   (`CacheSimCounters.h`). In other C++ programs, include `Tools/Counters/CounterSession.h` and set
+   `Options.VTuneDll`. `Examples/LayoutPatterns` shows it. Use the same build, trigger and scene as the capture, and
+   never capture in the same run.
+2. Build `CacheSimVTune.dll` (`Tools/Counters/Intel/CacheSimVTune`).
+3. Run `Tools/Counters/Intel/run_vtune.ps1` with `-Preset ipc,core,stall,memory,fills,front,latency -Runs 2`. Use 2000
+   or more executions. Add one run without VTune for the time and the overhead.
+4. The hardware presets need an administrator shell. If your shell has no administrator rights, do not try to get them:
+   give the user the full command, tell what it does and how long it takes, and continue when the results are there. The
+   analysis needs no administrator rights. `-Preset time` (software sampling) also works without them, but it shows
+   only the time of each function.
+5. Run `vtune_scope.py` for each run folder and `vtune_compare.py` for all runs, with the same CacheSim files as on AMD.
+
 ### 3. Read and classify
 
-Read `compare.json` (schema `cachesim-counter-compare/1`):
+Read `compare.json` (schema `cachesim-counter-compare/1`). The AMD numbers:
 
 - `derived.ipc` and the `*_share` values: an IPC below 1 with retire queue stalls (`stall_retire_queue_share`) of
   20 % or more shows data stalls. A large `op_queue_empty_share` shows a front-end limit.
 - `derived.dc_demand_fills_beyond_l2`: compare with the CacheSim memory fills and stack fills.
 - `functions_by_measured_miss_latency`: are the functions of the findings near the top?
 - `rank_correlation`: the CacheSim wasted bytes usually predict the measured miss latency best.
+
+The Intel numbers (`Tools/Counters/Intel/README.md` has the full table):
+
+- `derived.ipc` and `derived.memory_bound_share`: an IPC below 1 with a memory bound share of 20 % or more shows data
+  stalls. `stall_l1d_miss_share`, `stall_l2_miss_share` and `stall_l3_miss_share` show the level. Each one contains
+  the next one. A large `frontend_bound_share` shows a front-end limit.
+- `pmc_per_execution.data_reads_beyond_l2`: lines, with prefetches. Compare it with the CacheSim memory fills and
+  stack fills. `loads_beyond_l2` counts loads, not lines.
+- `functions_by_measured_miss_latency`: ranked by `measured_rank_key`, normally
+  `memory_stall_cycles` (loads and stores). Are the functions of the findings near the top?
+- `stall_store_buffer_share` of a function: a function that only writes has no load stalls. Its cost is here.
+- `derived.instructions_vs_cachesim`: must be near 1.
+
+On both CPUs:
+
 - The instructions must match the CacheSim instructions within a few percent. Captures of CacheSim 4423c3e and
   earlier count each instruction two times on Windows 11 build 26200: for them, give
   `--cachesim-instruction-factor 0.5`.
@@ -233,7 +263,10 @@ Rules:
 - Use event samples (EBP) for totals and for parts. On AMD Zen 3 a sample lands about 0.3 µs after the event,
   often in a later function. Use IBS for single functions.
 - Do not use call stacks for the totals: on uProf they make the range much slower.
-- Compare the core cycles of each uProf run with a run without uProf. Report the overhead.
+- Compare the core cycles of each uProf run, or the time of each VTune run, with a run without the profiler. Report
+  the overhead.
+- On Intel, the `memory` preset is precise for single functions. The other events can land some instructions late: use
+  them for totals, parts and functions with many samples.
 
 ## Compare two captures
 

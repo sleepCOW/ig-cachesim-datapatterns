@@ -56,10 +56,10 @@ The method
    a capture or a counter measurement, never both: the single-step trace changes all counters.
 2. **Counter session.** The program measures N executions of the range on one thread: the time and the core
    cycles of each execution, exactly. The Unreal hooks have it (`CacheSimCounters.h`, see
-   [Unreal Engine](Unreal.md)).
-3. **Hardware counters only inside the range.** The program resumes the profiler of the CPU vendor at the start
-   of each execution and pauses it at the end. The profiler samples the hardware counters. A filter keeps the
-   samples of the thread of the range.
+   [Unreal Engine](Unreal.md)). Other C++ programs use `Tools/Counters/CounterSession.h`.
+3. **Hardware counters only inside the range.** The program marks each execution for the profiler of the CPU
+   vendor: it resumes and pauses uProf, or it makes an ITT task for VTune. The profiler samples the hardware
+   counters. A filter keeps the samples of the thread of the range.
 4. **Many executions, two runs.** Measure 2000 or more executions. Make two runs of each event set, to show the
    spread between runs. Make one run without a profiler, to measure the overhead of the profiler.
 5. **Compare with CacheSim.** The scripts in `Tools/Counters` put the measured numbers next to the CacheSim
@@ -71,7 +71,7 @@ Architectures and tools
 | Target CPU | Status | Tool | Documentation |
 |------------|--------|------|---------------|
 | AMD Zen, Windows | **Done.** Validated on Zen 3 (Ryzen 9 5900X, family 19h model 21h). | AMD uProf 4.1 or later | [Tools/Counters/AMD](../Tools/Counters/AMD/README.md) |
-| Intel, Windows | **To be done.** | A candidate: Intel VTune Profiler (hardware event sampling, `__itt_pause` and `__itt_resume`) | - |
+| Intel Core, Windows | **Done.** Validated on Raptor Lake (Core i7-14700KF). Needs an administrator shell. | Intel VTune Profiler 2026.8 (tested) | [Tools/Counters/Intel](../Tools/Counters/Intel/README.md) |
 | Any x64 CPU, Windows PMC trace (ETW) | **To be done.** A prototype exists, not validated. Needs administrator rights. | Windows Performance Recorder of the Windows Performance Toolkit | - |
 | Consoles | Not covered here. | The CPU profiler of the console SDK | - |
 
@@ -89,7 +89,7 @@ The repository does not contain the vendor tools. The machine that makes the ver
 | CacheSim build (`CacheSimReport.exe`) | The reports of the capture that you verify | This repository: see the [README](../README.md) |
 | The profiler of the CPU vendor | The hardware counters | See the documentation of the vendor in the table above |
 | Python 3.8 or later | The scripts in `Tools/Counters`. They use only the standard library. | https://www.python.org/downloads/ |
-| Visual Studio 2022 with the C++ workload, CMake 3.16 or later | The build of the profiler shim (for example `CacheSimUProf.dll`) | https://visualstudio.microsoft.com/ |
+| Visual Studio 2022 with the C++ workload, CMake 3.16 or later | The build of the profiler shim (`CacheSimUProf.dll` or `CacheSimVTune.dll`) | https://visualstudio.microsoft.com/ |
 
 Rules for agents and users:
 
@@ -115,7 +115,8 @@ The counter session measures each execution of the range without sampling. It wr
 | Processor | `GetCurrentProcessorNumber` | Logical processor at the start and at the end. |
 | Context switches | `ReadThreadProfilingData` | Context switches of the thread in the range. |
 
-`RDPRU` needs an AMD Zen 2 CPU or later. On other CPUs the core cycles are 0, and only the time is exact.
+`RDPRU` needs an AMD Zen 2 CPU or later. On other CPUs and in the sessions of `CounterSession.h` the core cycles are 0,
+and only the time is exact. On Intel, VTune gives the core cycles (`CPU_CLK_UNHALTED.THREAD`).
 Windows does not let user code read the PMCs (`RDPMC` causes an exception in user mode), so the hardware
 counters come from the vendor profiler.
 
@@ -129,7 +130,7 @@ Compare with CacheSim
   few percent. A larger difference means that the ranges are not the same. Captures of CacheSim 4423c3e and
   earlier count each instruction two times on Windows 11 build 26200 (and each read and write). Their fills,
   used bytes, utilization and density are correct. For these captures, halve the CacheSim instruction counts
-  (`uprof_compare.py --cachesim-instruction-factor 0.5`). The report header warns about these captures, and
+  (`--cachesim-instruction-factor 0.5` of `uprof_compare.py` and `vtune_compare.py`). The report header warns about these captures, and
   their `capture.instructions_counted_once` is false.
 - **Lines from beyond the L2.** CacheSim starts with empty caches. On the real CPU, other work between two
   executions often removes the data of the range from the L1 and the L2. Then the real demand fills from beyond

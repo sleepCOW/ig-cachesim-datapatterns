@@ -20,10 +20,7 @@ of the CacheSim numbers with the measured numbers.
 """
 
 import json
-import math
 import os
-import re
-import statistics
 import sys
 from collections import defaultdict
 
@@ -31,7 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 import counters_frames  # noqa: E402
-from uprof_scope import normalize  # noqa: E402
+from counters_common import mean, spearman  # noqa: E402
 
 # Event names of the presets of run_uprof.ps1 (AMD Family 19h, Zen 3).
 EVENTS = {
@@ -66,35 +63,6 @@ PER_KILO_INSTRUCTION = ["l2_misses_of_dc_requests", "dc_demand_fills_l2", "dc_de
 
 def name_of(event):
     return EVENTS.get(event, event)
-
-
-def mean(values):
-    values = [value for value in values if value is not None]
-    return statistics.fmean(values) if values else None
-
-
-def spearman(xs, ys):
-    def ranks(values):
-        order = sorted(range(len(values)), key=lambda index: values[index])
-        result = [0.0] * len(values)
-        index = 0
-        while index < len(order):
-            end = index
-            while end + 1 < len(order) and values[order[end + 1]] == values[order[index]]:
-                end += 1
-            for position in range(index, end + 1):
-                result[order[position]] = (index + end) / 2.0
-            index = end + 1
-        return result
-
-    if len(xs) < 3:
-        return None
-    rx, ry = ranks(xs), ranks(ys)
-    mx, my = statistics.fmean(rx), statistics.fmean(ry)
-    cov = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
-    vx = math.sqrt(sum((a - mx) ** 2 for a in rx))
-    vy = math.sqrt(sum((b - my) ** 2 for b in ry))
-    return cov / (vx * vy) if vx and vy else None
 
 
 def scale_of(scope):

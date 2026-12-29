@@ -26,7 +26,7 @@ misses, but one uses all 64 bytes of each line and the other uses 4. This projec
 | **Memory use in a function** | The bytes that the traced code used in each fetched line, by function, source line and call path. The data density of each call. The byte offsets of the line that the function uses, to find hot and cold fields. |
 | **Memory efficiency analysis** | Wasted bytes for each function, false sharing between cores, and a memory view that gives the touched memory to its owners. `compare` shows the effect of a change. |
 | **Tools** | `CacheSimReport`, a command-line tool without Qt: text, Markdown, JSON and a self-contained HTML report. Capture hooks for Unreal Engine. |
-| **Low-level profilers** | Scripts and a shim that measure the same range with hardware counters and put the results next to the CacheSim numbers. AMD uProf works now. Intel is to be done. |
+| **Low-level profilers** | Scripts and a shim that measure the same range with hardware counters and put the results next to the CacheSim numbers. AMD uProf and Intel VTune work now. |
 | **AI agents** | A stable JSON schema with the definitions of the numbers, and a [skill](.claude/skills/cachesim/SKILL.md) with the full workflow from the capture to the verified finding. |
 | **Simulation** | A Zen 2 model (PS5, Xbox Series X and S), a SIMD decoder, fixes to the access decoder, and tests with exactly known results. |
 
@@ -52,7 +52,7 @@ An AI agent can follow the same steps with the [agent guide](.claude/skills/cach
 | CPU for step 3 | Profiler | Status |
 |----------------|----------|--------|
 | AMD Zen | AMD uProf | Done. Validated on Zen 3. See [Tools/Counters/AMD](Tools/Counters/AMD/README.md). |
-| Intel | Intel VTune Profiler is the candidate | To be done. |
+| Intel Core, Windows | Intel VTune Profiler | Done. Validated on Raptor Lake. See [Tools/Counters/Intel](Tools/Counters/Intel/README.md). |
 
 What CacheSim measures
 ----------------------
@@ -122,7 +122,7 @@ Documentation
 * [Reports](Docs/Reports.md): CacheSimReport commands, the HTML report, the JSON schema and the compare view.
 * [Unreal Engine](Docs/Unreal.md): capture hooks for Unreal Engine games, with no plugin.
 * [Verify findings on the real CPU](Docs/Counters.md): measure with hardware counters if the findings of a
-  capture cause stalls on the target CPU. AMD (uProf): done, in `Tools/Counters/AMD`. Intel: to be done.
+  capture cause stalls on the target CPU. AMD (uProf): `Tools/Counters/AMD`. Intel (VTune): `Tools/Counters/Intel`.
 * [Examples](Docs/Examples.md): example programs with known results, and the golden tests.
 * [Agent guide](.claude/skills/cachesim/SKILL.md): the workflow for AI agents: capture, check, read,
   diagnose, compare and report. Claude Code loads it as the `cachesim` skill. See also [AGENTS.md](AGENTS.md).
@@ -162,6 +162,7 @@ need symbols and source lines.
 | `CACHESIM_BUILD_EXAMPLES` | ON      | Build the examples and add the golden tests to CTest.                  |
 | `CACHESIM_RAYLIB_DIR`     | (empty) | Root of a raylib source tree. When set, the raylib examples are built. |
 | `CACHESIM_UPROF_DIR`      | `C:/Program Files/AMD/AMDuProf` | Install folder of AMD uProf. When its SDK is there, `CacheSimUProf.dll` is built (see `Tools/Counters/AMD`). |
+| `CACHESIM_VTUNE_DIR`      | `C:/Program Files (x86)/Intel/oneAPI/vtune/latest` | Install folder of Intel VTune Profiler. When it is there, `CacheSimVTune.dll` is built (see `Tools/Counters/Intel`). |
 
 Only the 64-bit (x64) configuration is supported. `CacheSim/CacheSimLinux.cpp` has a Linux port,
 but the features in this version are not tested on Linux.

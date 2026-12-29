@@ -24,6 +24,15 @@ namespace UE::CacheSim
 		FString UProfDll = TEXT("CacheSimUProf.dll");
 
 		/**
+		 * Collect with Intel VTune from the start to the end of the session, and mark each scope execution as an ITT task.
+		 * Start the game with Tools/Counters/Intel/run_vtune.ps1 of the CacheSim repository. VTuneDll is the path of
+		 * CacheSimVTune.dll, which Tools/Counters/Intel builds. On a hybrid CPU, the thread of the session runs on the
+		 * performance cores until the session ends.
+		 */
+		bool bVTune = false;
+		FString VTuneDll = TEXT("CacheSimVTune.dll");
+
+		/**
 		 * Experimental: write an ETW event at each scope start and end. Each event is a system call, so a Windows PMC
 		 * trace that reads the counters at system calls can bound the range exactly. The trace tools are not in
 		 * the CacheSim repository yet.
@@ -32,7 +41,8 @@ namespace UE::CacheSim
 	};
 
 	/**
-	 * Reads -CacheSimCounters=<N>, -CacheSimCountersUProf[=<dll path>] and -CacheSimCountersEtw.
+	 * Reads -CacheSimCounters=<N>, -CacheSimCountersUProf[=<dll path>], -CacheSimCountersVTune[=<dll path>] and
+	 * -CacheSimCountersEtw.
 	 *
 	 * @return false when -CacheSimCounters is not on the command line.
 	 */
