@@ -17,6 +17,8 @@ the capture, and CTest compares the capture with these ranges (the golden tests)
 
 LayoutPatterns, EdgeCases, the cache checks and RaylibSwarm accept `--model <name>` and
 `--output <file.csim>`. `CacheSim/CacheProfiles.h` has the model names.
+The results on this page are for `--model jaguar`, unless the text names another model. Without `--model`,
+the programs use the compile-time model.
 The other examples use the environment variables `CACHESIM_MODEL` and `CACHESIM_OUTPUT`.
 
 Run the golden tests:
