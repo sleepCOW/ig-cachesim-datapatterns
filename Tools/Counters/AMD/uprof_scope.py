@@ -28,6 +28,9 @@ import sqlite3
 import sys
 from collections import defaultdict
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from counters_common import module_is_kernel, normalize, read_header  # noqa: E402
+
 MEASUREMENT = re.compile(
     r"(CacheSim::(Begin|End)CounterScope|CountersPrivate::|^AMDT|^amdProfile|^amdGetLastProfileError|CacheSimUProf_|"
     r"getClientId|getCpuProfilerPid|getParentPid|getCurrentPid)")
@@ -70,65 +73,6 @@ IBS = {
 }
 
 
-def normalize(name):
-    """The function name in the form of CacheSimReport."""
-    text = (name or "?").strip()
-    text = re.sub(r"\b(class|struct|enum|union) ", "", text)
-    for suffix in (" const", " volatile"):
-        if text.endswith(suffix):
-            text = text[: -len(suffix)]
-    # The parameter list at the end, but not the parentheses of "operator()".
-    if text.endswith(")"):
-        depth = 0
-        for index in range(len(text) - 1, -1, -1):
-            if text[index] == ")":
-                depth += 1
-            elif text[index] == "(":
-                depth -= 1
-                if depth == 0:
-                    if not text[:index].endswith("operator"):
-                        text = text[:index]
-                    break
-    # Parameter lists inside quoted scopes: `Foo<T>(params)'::`2'::<lambda_1> -> `Foo<T>'::`2'::<lambda_1>
-    previous = None
-    while previous != text:
-        previous = text
-        text = re.sub(r"\([^()`']*\)'", "'", text)
-    # Return types: words before the first space outside <>, () and quotes, for example "unsigned __int64 Foo".
-    while True:
-        depth = 0
-        quoted = False
-        cut = None
-        for index, char in enumerate(text):
-            if char == "`":
-                quoted = True
-            elif char == "'":
-                quoted = False
-            elif char in "<(":
-                depth += 1
-            elif char in ">)":
-                depth -= 1
-            elif char == " " and depth == 0 and not quoted:
-                head = text[:index]
-                if re.fullmatch(r"[A-Za-z_][\w\*&]*", head) and head != "operator":
-                    cut = index + 1
-                break
-        if cut is None:
-            break
-        text = text[cut:]
-    return text.strip()
-
-
-def read_header(counters_csv):
-    header = {}
-    with open(counters_csv, encoding="utf-8") as handle:
-        for line in handle:
-            if line.startswith("# "):
-                key, _, value = line[2:].strip().partition("=")
-                header[key] = value
-    return header
-
-
 def read_intervals(session_dir):
     """Column id -> sampling interval, from the part 'MONITORED EVENTS' of report.csv."""
     intervals = {}
@@ -148,11 +92,6 @@ def read_intervals(session_dir):
         intervals["ibs"] = int(match.group(1))
         intervals["ibs_unit"] = match.group(2).strip()
     return intervals
-
-
-def module_is_kernel(path):
-    lower = (path or "").lower()
-    return lower.endswith(".sys") or lower.endswith("ntoskrnl.exe") or lower.endswith("hal.dll") or "\\systemroot\\" in lower
 
 
 def analyze(session_dir, counters_csv, parts=()):

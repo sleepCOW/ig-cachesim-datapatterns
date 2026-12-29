@@ -1,5 +1,5 @@
 // Counter scopes: reads the time, the thread cycles and the APERF and MPERF registers around each execution
-// of a scope, and controls the external counter backends (AMD uProf, the ETW PMC trace of Windows).
+// of a scope, and controls the external counter backends (AMD uProf, Intel VTune, the ETW PMC trace of Windows).
 // This file comes from Integrations/Unreal of the CacheSim repository. See Docs/Counters.md there.
 
 #include "ProfilingDebugging/CacheSimCounters.h"
@@ -29,6 +29,10 @@ namespace UE::CacheSim::CountersPrivate
 {
 	/** Exports of CacheSimUProf.dll. They call amdProfileResume and amdProfilePause of the uProf SDK. */
 	using FUProfControlFunc = int32 (*)();
+
+	/** Exports of CacheSimVTune.dll. The session functions start and stop the collection. The scope functions mark an ITT task. */
+	using FVTuneBeginSessionFunc = int32 (*)();
+	using FVTuneControlFunc = void (*)();
 
 	/** Reads a register with RDPRU: 0 is MPERF, 1 is APERF. */
 	using FReadRegisterFunc = uint64 (*)(uint32 Register);
@@ -75,6 +79,11 @@ namespace UE::CacheSim::CountersPrivate
 		FUProfControlFunc UProfResume = nullptr;
 		FUProfControlFunc UProfPause = nullptr;
 		int32 UProfFailures = 0;
+
+		void* VTuneDll = nullptr;
+		FVTuneControlFunc VTuneBeginScope = nullptr;
+		FVTuneControlFunc VTuneEndScope = nullptr;
+		FVTuneControlFunc VTuneEndSession = nullptr;
 
 		REGHANDLE EtwHandle = 0;
 
@@ -188,8 +197,40 @@ namespace UE::CacheSim::CountersPrivate
 		return true;
 	}
 
+	bool LoadVTune(FSession& Session)
+	{
+		Session.VTuneDll = FPlatformProcess::GetDllHandle(*Session.Options.VTuneDll);
+		if (!Session.VTuneDll)
+		{
+			UE_LOG(LogCacheSimCounters, Error, TEXT("Cannot load %s. Build it from Tools/Counters/Intel/CacheSimVTune of the CacheSim repository."), *Session.Options.VTuneDll);
+			return false;
+		}
+		const FVTuneBeginSessionFunc BeginSession = reinterpret_cast<FVTuneBeginSessionFunc>(FPlatformProcess::GetDllExport(Session.VTuneDll, TEXT("CacheSimVTune_BeginSession")));
+		const FVTuneControlFunc EndSession = reinterpret_cast<FVTuneControlFunc>(FPlatformProcess::GetDllExport(Session.VTuneDll, TEXT("CacheSimVTune_EndSession")));
+		Session.VTuneBeginScope = reinterpret_cast<FVTuneControlFunc>(FPlatformProcess::GetDllExport(Session.VTuneDll, TEXT("CacheSimVTune_BeginScope")));
+		Session.VTuneEndScope = reinterpret_cast<FVTuneControlFunc>(FPlatformProcess::GetDllExport(Session.VTuneDll, TEXT("CacheSimVTune_EndScope")));
+		if (!BeginSession || !EndSession || !Session.VTuneBeginScope || !Session.VTuneEndScope)
+		{
+			UE_LOG(LogCacheSimCounters, Error, TEXT("%s does not export the CacheSimVTune functions."), *Session.Options.VTuneDll);
+			return false;
+		}
+		if (BeginSession() == 0)
+		{
+			UE_LOG(LogCacheSimCounters, Error, TEXT("VTune does not collect this process. Start the game with Tools/Counters/Intel/run_vtune.ps1 of the CacheSim repository."));
+			return false;
+		}
+		// ReleaseBackends calls this, so it is set only after the collection started.
+		Session.VTuneEndSession = EndSession;
+		return true;
+	}
+
 	void ReleaseBackends(FSession& Session)
 	{
+		if (Session.VTuneEndSession)
+		{
+			Session.VTuneEndSession();
+			Session.VTuneEndSession = nullptr;
+		}
 		if (Session.ThreadProfiling)
 		{
 			::DisableThreadProfiling(Session.ThreadProfiling);
@@ -206,9 +247,11 @@ namespace UE::CacheSim::CountersPrivate
 			Session.RdpruCode = nullptr;
 			Session.ReadRegister = nullptr;
 		}
-		// The uProf DLL stays loaded: the uProf collection can still use its connection.
+		// The profiler DLLs stay loaded: the collection can still use its connection.
 		Session.UProfResume = nullptr;
 		Session.UProfPause = nullptr;
+		Session.VTuneBeginScope = nullptr;
+		Session.VTuneEndScope = nullptr;
 	}
 }
 
@@ -225,6 +268,8 @@ namespace UE::CacheSim
 		OutOptions.Executions = FMath::Max(OutOptions.Executions, 1);
 		OutOptions.bUProf = FParse::Value(CommandLine, TEXT("CacheSimCountersUProf="), OutOptions.UProfDll, false)
 			|| FParse::Param(CommandLine, TEXT("CacheSimCountersUProf"));
+		OutOptions.bVTune = FParse::Value(CommandLine, TEXT("CacheSimCountersVTune="), OutOptions.VTuneDll, false)
+			|| FParse::Param(CommandLine, TEXT("CacheSimCountersVTune"));
 		OutOptions.bEtw = FParse::Param(CommandLine, TEXT("CacheSimCountersEtw"));
 		return true;
 	}
@@ -252,6 +297,12 @@ namespace UE::CacheSim
 			Session.EtwHandle = 0;
 			return false;
 		}
+		// The last backend that can fail: from here, the collection runs until ReleaseBackends.
+		if (Options.bVTune && !LoadVTune(Session))
+		{
+			ReleaseBackends(Session);
+			return false;
+		}
 		CreateRdpruStub(Session);
 		// Only the dispatch data: hardware counters of thread profiling need a kernel driver (KeSetHardwareCounterConfiguration).
 		if (::EnableThreadProfiling(::GetCurrentThread(), THREAD_PROFILING_FLAG_DISPATCH, 0, &Session.ThreadProfiling) != ERROR_SUCCESS)
@@ -260,9 +311,9 @@ namespace UE::CacheSim
 		}
 
 		Session.bActive = true;
-		UE_LOG(LogCacheSimCounters, Log, TEXT("Counter session %s: %d executions on thread %u. RDPRU %s, context switches %s, uProf %s, ETW %s."),
+		UE_LOG(LogCacheSimCounters, Log, TEXT("Counter session %s: %d executions on thread %u. RDPRU %s, context switches %s, uProf %s, VTune %s, ETW %s."),
 			Name, Options.Executions, Session.ThreadId, Session.ReadRegister ? TEXT("on") : TEXT("off"), Session.ThreadProfiling ? TEXT("on") : TEXT("off"),
-			Options.bUProf ? TEXT("on") : TEXT("off"), Options.bEtw ? TEXT("on") : TEXT("off"));
+			Options.bUProf ? TEXT("on") : TEXT("off"), Options.bVTune ? TEXT("on") : TEXT("off"), Options.bEtw ? TEXT("on") : TEXT("off"));
 		return true;
 	}
 
@@ -297,6 +348,10 @@ namespace UE::CacheSim
 		{
 			WriteEtwEvent(Session.EtwHandle, EtwBeginEvent, static_cast<uint32>(Session.NumRecords));
 		}
+		if (Session.VTuneBeginScope)
+		{
+			Session.VTuneBeginScope();
+		}
 		if (Session.ReadRegister)
 		{
 			Record.MperfBegin = Session.ReadRegister(0);
@@ -325,6 +380,10 @@ namespace UE::CacheSim
 		{
 			Record.AperfEnd = Session.ReadRegister(1);
 			Record.MperfEnd = Session.ReadRegister(0);
+		}
+		if (Session.VTuneEndScope)
+		{
+			Session.VTuneEndScope();
 		}
 		if (Session.EtwHandle)
 		{
@@ -373,6 +432,7 @@ namespace UE::CacheSim
 		Lines.Add(FString::Printf(TEXT("# thread_profiling=%d"), bHadThreadProfiling ? 1 : 0));
 		Lines.Add(FString::Printf(TEXT("# uprof=%d"), Session.Options.bUProf ? 1 : 0));
 		Lines.Add(FString::Printf(TEXT("# uprof_failures=%d"), Session.UProfFailures));
+		Lines.Add(FString::Printf(TEXT("# vtune=%d"), Session.Options.bVTune ? 1 : 0));
 		Lines.Add(FString::Printf(TEXT("# etw=%d"), Session.Options.bEtw ? 1 : 0));
 		Lines.Add(FString::Printf(TEXT("# cpu_brand=%s"), *FPlatformMisc::GetCPUBrand().TrimStartAndEnd()));
 		for (const FString& Line : HeaderLines)

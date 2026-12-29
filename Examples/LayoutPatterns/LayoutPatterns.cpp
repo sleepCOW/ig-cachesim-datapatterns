@@ -5,6 +5,9 @@
 // expected ranges next to the capture as <capture>.expected.json, so a test can compare.
 //
 // Usage: LayoutPatterns [--model <name>] [--output <file.csim>]
+//        LayoutPatterns --counters <N> [--counters-out <folder>] [--vtune <CacheSimVTune.dll>] [--uprof <CacheSimUProf.dll>]
+//
+// --counters measures N executions of the same range on the real CPU, without a capture (Docs/Counters.md, Windows only).
 
 #include "CacheSim/CacheProfiles.h"
 #include "CacheSim/CacheSim.h"
@@ -16,6 +19,10 @@
 #include <string>
 #include <vector>
 #include <xmmintrin.h>
+
+#if defined(_WIN32)
+#include "Tools/Counters/CounterSession.h"
+#endif
 
 #if defined(_MSC_VER)
 #define NOINLINE __declspec(noinline)
@@ -289,6 +296,48 @@ namespace
     }
   }
 
+  // The range of the capture and of the counter session.
+  NOINLINE void RunPatterns(Data& data)
+  {
+    AosReadOneField(data);
+    SoaReadOneField(data);
+    AosReadPosition(data);
+    HotColdSplit(data);
+    LinkedListChase(data);
+    RandomGather(data);
+    StridedWrite(data);
+    BitFlagTest(data);
+    FullCopy(data);
+    UselessPrefetch(data);
+    PaddedStruct(data);
+    PackedStruct(data);
+    StackHeavy();
+  }
+
+#if defined(_WIN32)
+  // Measures the range on the real CPU. Returns the exit code of the program.
+  int RunCounters(Data& data, const CacheSim::CounterSession::Options& options, const char* folder)
+  {
+    // Warm up: the first execution has costs that the later executions do not have, for example TLB misses.
+    RunPatterns(data);
+    CacheSim::CounterSession session;
+    if (!session.Begin("LayoutPatterns", options))
+    {
+      fprintf(stderr, "No counter session: %s\n", session.GetError());
+      return 1;
+    }
+    while (session.IsActive())
+    {
+      session.BeginScope();
+      RunPatterns(data);
+      session.EndScope();
+    }
+    const std::string path = session.End(folder);
+    printf("Counters: %s\n", path.c_str());
+    return path.empty() ? 1 : 0;
+  }
+#endif
+
   struct Expectation
   {
     const char* m_Function;
@@ -334,13 +383,37 @@ int main(int argc, char* argv[])
 {
   const char* model = CacheSim::GetCacheProfile(CacheSim::kDefaultCachePreset).m_Name;
   const char* output = nullptr;
+#if defined(_WIN32)
+  CacheSim::CounterSession::Options counters;
+  counters.Executions = 0;
+  const char* counters_out = ".";
+#endif
   for (int i = 1; i + 1 < argc; ++i)
   {
     if (0 == strcmp(argv[i], "--model"))
       model = argv[++i];
     else if (0 == strcmp(argv[i], "--output"))
       output = argv[++i];
+#if defined(_WIN32)
+    else if (0 == strcmp(argv[i], "--counters"))
+      counters.Executions = atoi(argv[++i]);
+    else if (0 == strcmp(argv[i], "--counters-out"))
+      counters_out = argv[++i];
+    else if (0 == strcmp(argv[i], "--vtune"))
+      counters.VTuneDll = argv[++i];
+    else if (0 == strcmp(argv[i], "--uprof"))
+      counters.UProfDll = argv[++i];
+#endif
   }
+
+#if defined(_WIN32)
+  if (counters.Executions > 0)
+  {
+    Data data;
+    Prepare(data);
+    return RunCounters(data, counters, counters_out);
+  }
+#endif
 
   CacheSim::DynamicLoader cachesim;
   if (!cachesim.Init())
@@ -378,19 +451,7 @@ int main(int argc, char* argv[])
   cachesim.SetThreadCoreMapping(cachesim.GetCurrentThreadId(), 0);
   cachesim.Start();
 
-  AosReadOneField(data);
-  SoaReadOneField(data);
-  AosReadPosition(data);
-  HotColdSplit(data);
-  LinkedListChase(data);
-  RandomGather(data);
-  StridedWrite(data);
-  BitFlagTest(data);
-  FullCopy(data);
-  UselessPrefetch(data);
-  PaddedStruct(data);
-  PackedStruct(data);
-  StackHeavy();
+  RunPatterns(data);
 
   cachesim.End();
 

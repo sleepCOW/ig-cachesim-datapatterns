@@ -184,7 +184,9 @@ range on the thread that started it.
   [Tools/Counters/AMD](../Tools/Counters/AMD/README.md) for the tools, the build of the DLL and the scripts.
 * `-CacheSimCountersEtw` writes an ETW event at each start and end of the range, for a Windows PMC trace. This
   backend is experimental: the trace tools are not in the repository yet.
-* Intel CPUs: to be done.
+* On an Intel CPU, add `-CacheSimCountersVTune=<path of CacheSimVTune.dll>` and start the game with
+  `Tools/Counters/Intel/run_vtune.ps1` in an administrator shell. Then VTune samples only the range. See
+  [Tools/Counters/Intel](../Tools/Counters/Intel/README.md) for the tools, the build of the DLL and the scripts.
 
 ### Allocations
 
@@ -206,6 +208,7 @@ view. `UntrackAllocation(Address)` removes it. See "Tracked allocations" in [Cap
 | `-CacheSimDll=<path>` | `CacheSim.dll` | Path of `CacheSim.dll`. |
 | `-CacheSimCounters=<N>` | none | `ParseCounterOptions` returns true: the game code can start a counter session of N executions in place of a capture. |
 | `-CacheSimCountersUProf[=<path>]` | `CacheSimUProf.dll` | The counter session resumes and pauses AMD uProf at the ends of the range. |
+| `-CacheSimCountersVTune[=<path>]` | `CacheSimVTune.dll` | The counter session starts and stops Intel VTune, and marks each execution of the range for it. |
 | `-CacheSimCountersEtw` | off | Experimental. The counter session writes an ETW event at the ends of the range. |
 
 | Console command | Effect |
