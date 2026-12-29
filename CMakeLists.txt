@@ -76,7 +76,22 @@ if (CACHESIM_BUILD_EXAMPLES)
   # Golden tests: capture the layout patterns and compare the utilization with the expected ranges.
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if (Python3_FOUND)
-    foreach (model jaguar zen2)
+    # The models are the names in the rows of kCacheProfiles, so each new profile gets the tests.
+    set(CACHE_PROFILES_FILE "${CMAKE_SOURCE_DIR}/CacheSim/CacheProfiles.h")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CACHE_PROFILES_FILE}")
+    file(STRINGS "${CACHE_PROFILES_FILE}" CACHE_PROFILE_ROWS REGEX "{ CachePreset::k[A-Za-z0-9_]+, \"")
+    set(CACHE_MODELS "")
+    foreach (row IN LISTS CACHE_PROFILE_ROWS)
+      string(REGEX REPLACE "^[^\"]*\"([^\"]+)\".*$" "\\1" model "${row}")
+      list(APPEND CACHE_MODELS "${model}")
+    endforeach ()
+    list(LENGTH CACHE_MODELS CACHE_MODEL_COUNT)
+    if (CACHE_MODEL_COUNT EQUAL 0)
+      message(FATAL_ERROR "No rows of kCacheProfiles found in ${CACHE_PROFILES_FILE}")
+    endif ()
+    message(STATUS "Golden tests for the CPU models: ${CACHE_MODELS}")
+
+    foreach (model IN LISTS CACHE_MODELS)
       add_test(NAME LayoutPatterns_${model}
         COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/Tools/golden_test.py"
           $<TARGET_FILE:LayoutPatterns> $<TARGET_FILE:CacheSimReport> "${CMAKE_BINARY_DIR}/golden" ${model})

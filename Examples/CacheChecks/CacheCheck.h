@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "CacheSim/CacheProfiles.h"
 #include "CacheSim/CacheSim.h"
 
 #include <stdint.h>
@@ -33,7 +34,7 @@ namespace CacheCheck
 
   struct Options
   {
-    std::string m_Model = "jaguar";
+    std::string m_Model = CacheSim::GetCacheProfile(CacheSim::kDefaultCachePreset).m_Name;
     std::string m_Output;
   };
 
@@ -49,7 +50,8 @@ namespace CacheCheck
         options->m_Output = argv[++i];
       else
       {
-        fprintf(stderr, "Unknown argument %s\nUsage: %s [--model jaguar|zen2] [--output <file.csim>]\n", argv[i], argv[0]);
+        fprintf(stderr, "Unknown argument %s\nUsage: %s [--model <name>] [--output <file.csim>]\nModels:\n", argv[i], argv[0]);
+        CacheSim::PrintCacheProfiles(stderr);
         return false;
       }
     }
@@ -138,7 +140,8 @@ namespace CacheCheck
       return false;
     if (!cs.SetCacheModel(options.m_Model.c_str()))
     {
-      fprintf(stderr, "Unknown model %s\n", options.m_Model.c_str());
+      fprintf(stderr, "Unknown model %s. The models are:\n", options.m_Model.c_str());
+      CacheSim::PrintCacheProfiles(stderr);
       return false;
     }
     if (!options.m_Output.empty())

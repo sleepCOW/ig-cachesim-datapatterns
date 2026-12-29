@@ -9,11 +9,12 @@
 //
 // Keys: 1 / 2 / 3 select the layout, C captures the next update, +/- change the agent count.
 // Command line:
-//   RaylibSwarm [--layout aos|soa|split] [--agents N] [--model jaguar|zen2]
+//   RaylibSwarm [--layout aos|soa|split] [--agents N] [--model <name>]
 //               [--headless --frames N --capture-frame K --output file.csim]
 // --headless runs without a window: it simulates N frames and captures frame K.
 
 #include "SwarmCacheSim.h"
+#include "CacheSim/CacheProfiles.h"
 #include "raylib.h"
 
 #include <math.h>
@@ -305,7 +306,7 @@ int main(int argc, char* argv[])
 {
   Layout layout = kAoS;
   int agents = 6000;
-  const char* model = "jaguar";
+  const char* model = CacheSim::GetCacheProfile(CacheSim::kDefaultCachePreset).m_Name;
   bool headless = false;
   int frames = 30, capture_frame = 20;
   std::string output;

@@ -83,8 +83,9 @@ extern "C"
   /// Returns a thread ID suitable for use with CachesimSetThreadCoreMapping
   IG_CACHESIM_API uint64_t CacheSimGetCurrentThreadId();
 
-  /// Set what Jaguar core (0-7) this Win32 thread ID will map to.
-  /// Threads without a jaguar core id will not be recorded, so you'll need to set up atleast one.
+  /// Set what simulated core this Win32 thread ID will map to: 0 to the core count of the CPU model minus 1.
+  /// A larger number wraps around. CacheSim/CacheProfiles.h has the core count of each model.
+  /// Threads without a core id will not be recorded, so you'll need to set up atleast one.
   /// A core id of -1 will disable recording the thread (e.g., upon thread completion)
   IG_CACHESIM_API void CacheSimSetThreadCoreMapping(uint64_t thread_id, int logical_core_id);
 
@@ -97,7 +98,8 @@ extern "C"
   /// Remove the exception handler machinery.
   IG_CACHESIM_API void CacheSimRemoveHandler(void);
 
-  /// Select the simulated CPU for the next captures: "jaguar" (default) or "zen2".
+  /// Select the simulated CPU for the next captures, for example "ps5", "xbox_series_x", "steam_deck",
+  /// "i5_12600" or "ryzen5_5600". CacheSim/CacheProfiles.h has all names and the default.
   /// The environment variable CACHESIM_MODEL sets the same value at CacheSimInit.
   /// Returns false for an unknown name.
   IG_CACHESIM_API bool CacheSimSetCacheModel(const char* name);

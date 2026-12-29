@@ -22,12 +22,20 @@ What CacheSim measures
 * **Memory view**: the touched pages and lines of the address space, with access counts, memory
   fills and owners. Owners are tagged allocations, module images and thread stacks.
 
-Two CPU models are available:
+These CPU models are available. The L1D and the L2 are per core, unless the table says otherwise:
 
-| Model    | Consoles                 | Caches                                                                   |
-|----------|--------------------------|--------------------------------------------------------------------------|
-| `jaguar` | PS4, Xbox One            | 2 modules of 4 cores. L1D 32 KB 8-way per core. L2 2 MB 16-way per module. |
-| `zen2`   | PS5, Xbox Series X and S | 2 core complexes of 4 cores. L1D 32 KB 8-way and L2 512 KB 8-way per core. L3 4 MB 16-way per complex. |
+| Model           | CPU                      | Cores  | L1D          | L2                            | L3 |
+|-----------------|--------------------------|--------|--------------|-------------------------------|----|
+| `jaguar`        | PS4, Xbox One            | 2 x 4  | 32 KB 8-way  | 2 MB 16-way for each 4 cores  | none |
+| `zen2`          | PS5, Xbox Series X and S | 2 x 4  | 32 KB 8-way  | 512 KB 8-way                  | 4 MB 16-way for each 4 cores |
+| `ps5`           | PS5                      | 2 x 4  | 32 KB 8-way  | 512 KB 8-way                  | 4 MB 16-way for each 4 cores |
+| `xbox_series_x` | Xbox Series X            | 2 x 4  | 32 KB 8-way  | 512 KB 8-way                  | 4 MB 16-way for each 4 cores |
+| `steam_deck`    | Steam Deck               | 4      | 32 KB 8-way  | 512 KB 8-way                  | 4 MB 16-way |
+| `i5_12600`      | Intel Core i5-12600      | 6      | 48 KB 12-way | 1.25 MB 10-way                | 18 MB 12-way |
+| `ryzen5_5600`   | AMD Ryzen 5 5600         | 6      | 32 KB 8-way  | 512 KB 8-way                  | 32 MB 16-way |
+
+The models `zen2`, `ps5` and `xbox_series_x` have the same caches and give the same numbers.
+[CacheSim/CacheProfiles.h](CacheSim/CacheProfiles.h) defines all models and the default model.
 
 Quick start
 -----------
@@ -41,7 +49,7 @@ Quick start
 
 CacheSim::DynamicLoader cachesim;
 cachesim.Init();
-cachesim.SetCacheModel("zen2");
+cachesim.SetCacheModel("ps5");
 cachesim.SetOutputFile("captures/");
 cachesim.SetThreadCoreMapping(cachesim.GetCurrentThreadId(), 0);
 

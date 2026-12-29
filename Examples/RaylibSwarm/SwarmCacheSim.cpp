@@ -1,4 +1,5 @@
 #include "SwarmCacheSim.h"
+#include "CacheSim/CacheProfiles.h"
 #include "CacheSim/CacheSim.h"
 
 namespace
@@ -12,7 +13,12 @@ namespace SwarmCacheSim
   {
     if (!s_CacheSim.Init())
       return false;
-    s_CacheSim.SetCacheModel(model);
+    if (!s_CacheSim.SetCacheModel(model))
+    {
+      fprintf(stderr, "Unknown model %s. The models are:\n", model);
+      CacheSim::PrintCacheProfiles(stderr);
+      return false;
+    }
     return true;
   }
 

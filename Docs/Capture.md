@@ -14,10 +14,10 @@ loads the DLL at run time, so the program does not link to it.
 |------------------------------------------|--------------------------------------|--------------|
 | `CacheSimInit()`                         | `Init()` (loads the DLL and calls it) | Installs the trap handler. Call it one time. |
 | `CacheSimGetCurrentThreadId()`           | `GetCurrentThreadId()`               | Gives the ID of the thread that calls it, for `SetThreadCoreMapping`. |
-| `CacheSimSetThreadCoreMapping(id, core)` | `SetThreadCoreMapping(id, core)`     | Gives a thread a simulated core, 0 to 7. The value -1 removes the thread. |
+| `CacheSimSetThreadCoreMapping(id, core)` | `SetThreadCoreMapping(id, core)`     | Gives a thread a simulated core, from 0 to the core count of the model minus 1. The value -1 removes the thread. |
 | `CacheSimStartCapture()`                 | `Start()`                            | Starts a capture. Returns false when a capture runs or a debugger is attached. |
 | `CacheSimEndCapture(save)`               | `End()` saves, `Cancel()` discards   | Stops the capture and writes the file. |
-| `CacheSimSetCacheModel(name)`            | `SetCacheModel(name)`                | Selects `"jaguar"` (default) or `"zen2"` for the next captures. Returns false for an unknown name. |
+| `CacheSimSetCacheModel(name)`            | `SetCacheModel(name)`                | Selects the CPU model of the next captures, for example `"ps5"`. The default is `"jaguar"`. See "CPU models". Returns false for an unknown name. |
 | `CacheSimSetOutputFile(path)`            | `SetOutputFile(path)`                | Sets the file of the next captures. A path that ends with `/` or `\` is a folder. |
 | `CacheSimGetLastCaptureFile()`           | `GetLastCaptureFile()`               | Gives the path of the last capture file, or `""`. |
 | `CacheSimTrackAlloc(ptr, size, tag)`     | `TrackAlloc(ptr, size, tag)`         | Adds an allocation with a tag to the memory view. |
@@ -38,9 +38,29 @@ Environment variables
 
 | Variable           | Value                     | Effect |
 |--------------------|---------------------------|--------|
-| `CACHESIM_MODEL`   | `jaguar` or `zen2`        | Selects the CPU model. |
+| `CACHESIM_MODEL`   | A model name, for example `ps5` | Selects the CPU model. For an unknown name, CacheSim prints all names. |
 | `CACHESIM_OUTPUT`  | A file, or a folder that ends with `/` or `\` | Sets where the captures go. |
 | `CACHESIM_HEATMAP` | `0`                       | Disables the page counters of the memory view. They use about 1.3 KB for each touched 4 KB page. |
+
+CPU models
+----------
+
+`CacheSim/CacheProfiles.h` defines the CPU models: `jaguar`, `zen2`, `ps5`, `xbox_series_x`,
+`steam_deck`, `i5_12600` and `ryzen5_5600`. The README has a table of their caches.
+
+* To select a model for a program, use `SetCacheModel(name)` or `CACHESIM_MODEL`.
+* To change the default model, change `kDefaultCachePreset` in the header and build CacheSim.
+* To add a model, add a value at the end of `CachePreset` and a row at the end of `kCacheProfiles`.
+  CMake then adds the golden tests of the model. The compiler rejects a geometry that the
+  simulation does not support.
+
+The models are approximations of the CPUs:
+
+* All levels use true LRU, and there is no hardware prefetcher and no SMT.
+* The L3 is a victim cache of the L2, as on AMD Zen. The `i5_12600` model uses the same rule.
+  Intel documents only that this L3 is not inclusive.
+* The set count of the `i5_12600` L3 is not a power of two. The CPU selects the set with a hash that
+  Intel does not publish. The model uses the remainder of the line number.
 
 Capture files
 -------------
@@ -74,8 +94,12 @@ Threads
 * Threads that start during a capture are not traced.
 * When a traced thread exits during a capture, CacheSim stops the trace of the thread at
   `DLL_THREAD_DETACH`. The data of the thread stays in the capture.
-* Cores 0 to 3 share a Jaguar module or a Zen 2 core complex. Cores 4 to 7 are the second
-  module or core complex. A write of one core removes the line from the caches of the other
+* In the models with 8 cores, cores 0 to 3 share a Jaguar module or a Zen 2 core complex. Cores 4
+  to 7 are the second module or core complex. In the other models, all cores share the L3.
+* `steam_deck` has 4 cores. `i5_12600` and `ryzen5_5600` have 6 cores. A larger core number wraps
+  around: core 4 is core 0 of the Steam Deck. The two threads then share the L1 and the L2, and the capture
+  shows no sharing between them. CacheSim prints a warning when it writes such a capture.
+* A write of one core removes the line from the caches of the other
   cores. See "Sharing between cores" in [Metrics](Metrics.md).
 * The simulation runs under one global lock. The order of the accesses of different threads is
   the order in which their traps get the lock. It is not the order in real time.

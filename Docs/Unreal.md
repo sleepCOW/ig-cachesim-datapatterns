@@ -131,7 +131,8 @@ MyGame.exe -CacheSim -CacheSimFrame=600 -CacheSimThreads="GameThread:0,RenderThr
 * An entry without a core takes the first free core.
 * `none` maps no thread. Then only the thread that starts the capture is traced. Use it for a scope that runs on a worker thread.
 * Unreal names its task workers `Foreground Worker #N` and `Background Worker #N`. The log lists the threads that get a core.
-* Cores 0 to 3 share one Zen 2 core complex (L3) or one Jaguar module (L2). Cores 4 to 7 are the second group. Put the threads in the same groups as on the console.
+* In the console models, cores 0 to 3 share one Zen 2 core complex (L3) or one Jaguar module (L2). Cores 4 to 7 are the second group. Put the threads in the same groups as on the console.
+* `steam_deck` has 4 cores. `i5_12600` and `ryzen5_5600` have 6 cores. A larger core number wraps around, so give these models core numbers below their core count.
 
 Each traced thread makes the capture slower. Trace the game thread first. Add more threads when
 you need them.
@@ -195,7 +196,7 @@ view. `UntrackAllocation(Address)` removes it. See "Tracked allocations" in [Cap
 | Option | Default | Effect |
 |--------|---------|--------|
 | `-CacheSim` | off | Loads `CacheSim.dll` at the end of the engine start. Without it, the hooks do nothing. |
-| `-CacheSimModel=zen2\|jaguar` | `zen2` | CPU model. `zen2`: PS5 and Xbox Series. `jaguar`: PS4 and Xbox One. |
+| `-CacheSimModel=<name>` | `zen2` | CPU model: `ps5`, `xbox_series_x`, `zen2` (both consoles), `jaguar` (PS4 and Xbox One), `steam_deck`, `i5_12600` or `ryzen5_5600`. |
 | `-CacheSimThreads=<list>` | `GameThread:0` | Threads to trace and their simulated cores. `none`: only the thread that starts the capture. |
 | `-CacheSimFrame=<N>` | none | Captures whole frames, from frame N. |
 | `-CacheSimFrames=<M>` | 1 | Number of frames for `-CacheSimFrame`. |

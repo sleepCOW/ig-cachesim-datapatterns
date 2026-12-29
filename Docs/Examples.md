@@ -15,8 +15,8 @@ the capture, and CTest compares the capture with these ranges (the golden tests)
 | CheckBasic, CheckCacheModel, CheckSharedArray | Cache checks: functions whose accesses are known exactly. |
 | RaylibSwarm     | A game-like update with three data layouts, in a window. |
 
-LayoutPatterns, EdgeCases, the cache checks and RaylibSwarm accept `--model jaguar|zen2` and
-`--output <file.csim>`.
+LayoutPatterns, EdgeCases, the cache checks and RaylibSwarm accept `--model <name>` and
+`--output <file.csim>`. `CacheSim/CacheProfiles.h` has the model names.
 The other examples use the environment variables `CACHESIM_MODEL` and `CACHESIM_OUTPUT`.
 
 Run the golden tests:
@@ -73,7 +73,7 @@ EdgeCases
 ---------
 
 ```
-EdgeCases [--model jaguar|zen2] [--output <file.csim>] [--case <name>]
+EdgeCases [--model <name>] [--output <file.csim>] [--case <name>]
 ```
 
 Without `--case`, all cases run in one capture.
@@ -96,7 +96,7 @@ Cache checks
 The three programs in `Examples/CacheChecks` run functions whose memory accesses are known
 exactly. Each function uses its own page-aligned blocks, so most expected values are exact
 counts: fills, used bytes, written bytes, per-call lines, and the touched bytes of each tracked
-block. CTest runs each program for Jaguar and for Zen 2 (`CheckBasic_jaguar` ... `CheckSharedArray_zen2`).
+block. CTest runs each program for each CPU model (`CheckBasic_jaguar` ... `CheckSharedArray_ryzen5_5600`).
 
 The functions get their loop constants from parameters. A constant in the code is a vector in the
 read-only data of the program, and its line counts for the function too.
@@ -118,7 +118,7 @@ read-only data of the program, and its line counts for the function too.
 | Function             | Accesses | Expected |
 |----------------------|----------|----------|
 | `SumWords`           | two calls read 64 KB | 1024 memory fills, 2048 L1 fills: LRU replaces each line before the second call |
-| `SetConflict`        | 9 lines in one L1 set, 10 rounds | 9 memory fills, 90 L1 fills |
+| `SetConflict`        | one line more than the L1 ways in one L1 set, 10 rounds | 8 ways: 9 memory fills, 90 L1 fills. 12 ways (`i5_12600`): 13 and 130 |
 | `StraddleReads`      | 64 8-byte loads across line boundaries | 65 lines, 512 used bytes, 64 misses |
 | `StraddleSimd`       | 32 16-byte loads across line boundaries | 33 lines, 512 used bytes |
 | `PrefetchUnused`     | prefetch of 32 lines | 32 unused prefetches, no per-call lines |
@@ -127,7 +127,7 @@ read-only data of the program, and its line counts for the function too.
 | `AtomicIncrements`   | `LOCK XADD` on 64 lines | 256 used and written bytes |
 | `BitTests`, `BitTestsNegative` | `BT` with a register bit offset, also negative | the dword of the bit, in the bitmap |
 | `IndexedGather`      | one word of 256 lines in the order of an index table | 264 lines |
-| `TouchLines`         | two calls read 1 byte of each line of 3 MB | Jaguar: 98304 memory fills. Zen 2: 49152, because the L3 keeps the lines that the L2 replaces |
+| `TouchLines`         | two calls read 1 byte of each line of 3 MB | Jaguar: 98304 memory fills. Models with an L3: 49152, because the L3 keeps the lines that the L2 replaces |
 
 `CheckSharedArray` has callers and callees that use the same lines:
 

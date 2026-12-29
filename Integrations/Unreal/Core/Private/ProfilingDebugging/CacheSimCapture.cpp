@@ -45,7 +45,7 @@ namespace UE::CacheSim::Private
 	using FTrackAllocFunc = void (*)(const void* Address, uint64 Size, const ANSICHAR* Tag);
 	using FTrackFreeFunc = void (*)(const void* Address);
 
-	/** The simulated CPU models have 8 cores. */
+	/** The largest core count of the CPU models. CacheSim wraps a larger core number of a model with fewer cores. */
 	constexpr int32 NumCores = 8;
 
 	struct FState
@@ -165,7 +165,7 @@ namespace UE::CacheSim::Private
 		FParse::Value(CommandLine, TEXT("CacheSimModel="), Model);
 		if (!State.CacheSimSetCacheModel(TCHAR_TO_ANSI(*Model)))
 		{
-			UE_LOG(LogCacheSim, Error, TEXT("Unknown CPU model '%s'. Use zen2 or jaguar. The captures use the default model."), *Model);
+			UE_LOG(LogCacheSim, Error, TEXT("Unknown CPU model '%s'. CacheSim/CacheProfiles.h has the names. The captures use the default model."), *Model);
 		}
 
 		FParse::Value(CommandLine, TEXT("CacheSimThreads="), State.ThreadSpec, false);

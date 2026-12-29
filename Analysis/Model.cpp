@@ -1,5 +1,6 @@
 #include "Analysis/Model.h"
 #include "Analysis/Symbols.h"
+#include "CacheSim/CacheProfiles.h"
 
 #include <algorithm>
 #include <ctype.h>
@@ -238,7 +239,7 @@ namespace CacheSimAnalysis
     {
       m_Summary.m_Info = *info;
       m_Summary.m_HasFillData = true;
-      m_Summary.m_Model = info->m_CachePreset == 1 ? "zen2" : "jaguar";
+      m_Summary.m_Model = GetCachePresetName(CachePreset(info->m_CachePreset));
     }
     else
     {

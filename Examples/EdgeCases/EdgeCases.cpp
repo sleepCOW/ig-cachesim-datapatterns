@@ -3,12 +3,12 @@
 // Each case is one or two functions. All cases run in one capture, or --case selects one case.
 // The program writes the checks of the golden test next to the capture as <capture>.expected.json.
 //
-// Usage: EdgeCases [--model jaguar|zen2] [--output <file.csim>] [--case <name>]
+// Usage: EdgeCases [--model <name>] [--output <file.csim>] [--case <name>]
 //
 //   LineStraddle     8-byte loads from 9-byte packed records. Some loads touch two lines.
 //   ColumnWalk       a column walk of a matrix with a 4096-byte row pitch, where all rows use one
 //                    L1 set, and the same walk with a 4160-byte pitch.
-//   FalseSharing     two threads on cores 0 and 4 increment two counters in one line, then two
+//   FalseSharing     two threads on two cores increment two counters in one line, then two
 //                    counters in two lines.
 //   DeepRecursion    4001 nested calls.
 //   LongJump         a longjmp out of 65 nested calls, then a normal call.
@@ -17,6 +17,7 @@
 //   ThreadExit       a traced thread that exits before the capture ends.
 //   InstructionCount a function of exactly 1000 NOP instructions and a RET.
 
+#include "CacheSim/CacheProfiles.h"
 #include "CacheSim/CacheSim.h"
 
 #include <atomic>
@@ -498,7 +499,7 @@ namespace
 
 int main(int argc, char* argv[])
 {
-  const char* model = "jaguar";
+  const char* model = CacheSim::GetCacheProfile(CacheSim::kDefaultCachePreset).m_Name;
   const char* output = nullptr;
   std::string only;
   for (int i = 1; i + 1 < argc; ++i)
@@ -516,7 +517,8 @@ int main(int argc, char* argv[])
     return 1;
   if (!g_Cs.SetCacheModel(model))
   {
-    fprintf(stderr, "Unknown model %s\n", model);
+    fprintf(stderr, "Unknown model %s. The models are:\n", model);
+    CacheSim::PrintCacheProfiles(stderr);
     return 1;
   }
   if (output)
@@ -526,11 +528,13 @@ int main(int argc, char* argv[])
   Data data;
   Prepare(data);
 
-  // Threads must exist and have a core before the capture starts. Core 4 is in the other module
-  // (Jaguar) or the other core complex (Zen 2).
+  // Threads must exist and have a core before the capture starts. The helper is in
+  // another cluster than core 0 when the CPU has more than one.
+  const CacheSim::CacheProfile& profile = *CacheSim::FindCacheProfile(model);
+  const uint32_t per_cluster = CacheSim::GetCoresPerCluster(profile);
   Helper helper;
   if (wanted("FalseSharing"))
-    helper.Start(4);
+    helper.Start(per_cluster < profile.m_Cores ? int(per_cluster) : 1);
   ShortLivedThread short_lived;
   if (wanted("ThreadExit"))
     short_lived.Start(2, data.m_ThreadValues);
